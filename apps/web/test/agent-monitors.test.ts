@@ -37,7 +37,7 @@ describe('agent process monitors', () => {
     { provider: 'antigravity', display_name: 'Antigravity', label: 'Google', dark: 'antigravity.svg', light: 'antigravity.svg' },
     { provider: 'cursor', display_name: 'Cursor', label: 'Cursor', dark: 'cursor-dark.svg', light: 'cursor-light.svg' },
     { provider: 'deepseek', display_name: 'DeepSeek Harness', label: 'DeepSeek', dark: 'deepseek-harness-dark.svg', light: 'deepseek-harness-light.svg' },
-    { provider: 'workbuddy', display_name: 'WorkBuddy', label: 'Tencent', dark: 'workbuddy.svg', light: 'workbuddy.svg' },
+    { provider: 'workbuddy', display_name: 'WorkBuddy 国内版', label: 'Tencent · China', dark: 'workbuddy.svg', light: 'workbuddy.svg' },
     { provider: 'qwen', display_name: 'Qwen Code', label: 'Qwen', dark: 'qwen.svg', light: 'qwen.svg' },
     { provider: 'openclaw', display_name: 'OpenClaw', label: 'OpenClaw', dark: 'openclaw.svg', light: 'openclaw.svg' },
   ])('renders the $display_name identity and local official marks in row and details', ({ provider, display_name, label, dark, light }) => {
