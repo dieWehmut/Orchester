@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "observedAtUtc": "2026-12-01T13:20:00+08:00",
+  "scope": "current APK cold-launch smoke on software-emulated Android 16 x86_64 AVD",
+  "apkSha256": "04a601b4b0b066e6fcefd086e512b148e85983fa152fd8d975ed8dfc45b47c57",
+  "instrumentationApkSha256": "42f5225768bfde9d1628fd19840aa69b6d46ad1058a389dcca7bb7047721848b",
+  "result": "blocked",
+  "symptom": "MainActivity process dies with SIGTRAP during WebView/Trichrome native init; Android system services also intermittently ANR under software emulation.",
+  "evidence": [
+    "adb install succeeded for debug and androidTest APKs.",
+    "am instrument crashed without test results; direct app start repeatedly reached WebView native library load and then Fatal signal 5 (SIGTRAP), code 128.",
+    "Crash backtrace shows Trichrome libmonochrome_64.so and AwContents init; WebViewGoogle apk installed, Trichrome shared library present, no classes.dex expected in WebView apk.",
+    "Reinstalling WebView/Trichrome and changing renderer/hidden-API settings did not change the crash.",
+    "System services showed intermittent ANRs (SystemUI, phone, GMS, wellbeing) under software emulation."
+  ],
+  "boundary": [
+    "This is not evidence of current connection-recovery behavior.",
+    "The four native tests were not able to run to completion.",
+    "No emulator data was deleted; the WebView update attempt was reverted by reinstalling the existing system package."
+  ]
+}
