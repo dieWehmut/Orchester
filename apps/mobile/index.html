@@ -1,1 +1,40 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#1b110e"><link rel="icon" type="image/png" href="/favicon.png"><title>Orchester Remote</title></head><body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>
+<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#1b110e"><link rel="icon" type="image/png" href="/favicon.png"><title>Orchester Remote</title>
+    <script>
+      // The Android 11 system WebView is Chromium 83, before WeakRef and
+      // FinalizationRegistry. xterm uses both while wiring terminal input.
+      (function () {
+        if (typeof globalThis.WeakRef !== "function") {
+          function LegacyWeakRef(target) {
+            if (!(this instanceof LegacyWeakRef)) {
+              throw new TypeError("WeakRef constructor must be called with new");
+            }
+            if ((typeof target !== "object" && typeof target !== "function") || target === null) {
+              throw new TypeError("WeakRef target must be an object");
+            }
+            this._target = target;
+          }
+          LegacyWeakRef.prototype.deref = function () {
+            return this._target;
+          };
+          Object.defineProperty(globalThis, "WeakRef", {
+            configurable: true,
+            writable: true,
+            value: LegacyWeakRef,
+          });
+        }
+        if (typeof globalThis.FinalizationRegistry !== "function") {
+          function LegacyFinalizationRegistry() {}
+          LegacyFinalizationRegistry.prototype.register = function () {};
+          LegacyFinalizationRegistry.prototype.unregister = function () {};
+          Object.defineProperty(globalThis, "FinalizationRegistry", {
+            configurable: true,
+            writable: true,
+            value: LegacyFinalizationRegistry,
+          });
+        }
+      })();
+    </script>
+  </head><body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body></html>
