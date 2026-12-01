@@ -32,7 +32,7 @@ const fixtureFactories: Record<FixtureScenarioId, FixtureFactory> = {
   failure: failurePathFixture,
   reconnect: () => {
     const fixture = reconnectPathFixture()
-    const lastReceived = fixture.before_disconnect.at(-1)?.sequence ?? 0
+    const lastReceived = fixture.before_disconnect[fixture.before_disconnect.length - 1]?.sequence ?? 0
     return [
       ...fixture.before_disconnect,
       ...fixture.replay_response.events.filter((event) => event.sequence > lastReceived),
@@ -73,7 +73,7 @@ function terminalReason(events: readonly UiEventEnvelope[]): StopReason {
 function manifestEntry(id: FixtureScenarioId): FixtureManifestEntry {
   const events = fixtureScenarioEvents(id)
   const first = events[0]
-  const last = events.at(-1)
+  const last = events[events.length - 1]
   if (first === undefined || last === undefined) {
     throw new Error(`fixture scenario ${id} must not be empty`)
   }

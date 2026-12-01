@@ -7,10 +7,22 @@ export type Screen = Tab | ChildPage;
 type PageEntry = { owner: string; tab: Tab; screen: Screen };
 let previousCleanup: Promise<void> = Promise.resolve();
 
+// Older Android system WebViews (for example the stock Android 11 build,
+// Chromium 83) predate crypto.randomUUID, so fall back to getRandomValues.
+function randomOwner(): string {
+  const cryptoApi = globalThis.crypto
+  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID()
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 export function usePageNavigation() {
   const tab = ref<Tab>("dashboard");
   const screen = ref<Screen>("dashboard");
-  const owner = crypto.randomUUID();
+  const owner = randomOwner();
   let originalState: unknown;
   let pending: PageEntry | undefined;
   let synchronizing: Promise<void> | undefined;
