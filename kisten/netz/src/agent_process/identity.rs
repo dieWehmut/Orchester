@@ -11,7 +11,7 @@ pub(super) const MAX_METADATA_BYTES: usize = 16 * 1024;
 struct RuntimeLauncherRule {
     provider: String,
     runtimes: Vec<String>,
-    target_suffix: String,
+    target_suffixes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,8 +88,11 @@ fn runtime_launcher_provider(entry: &str, executable: &str) -> Option<&'static s
                 .iter()
                 .any(|runtime| runtime.as_str() == executable)
     })?;
-    let target = std::fs::canonicalize(entry).ok()?;
-    suffix(&path(&target.to_string_lossy()), &launcher.target_suffix)
+    let target = path(&std::fs::canonicalize(entry).ok()?.to_string_lossy());
+    launcher
+        .target_suffixes
+        .iter()
+        .any(|expected| suffix(&target, expected))
         .then_some(launcher.provider.as_str())
 }
 
@@ -131,11 +134,18 @@ fn entry_index_with_launcher(
     args: &[String],
     executable: &str,
 ) -> Option<(usize, Option<&'static str>)> {
-    if let Some(provider) = args
-        .first()
-        .and_then(|entry| runtime_launcher_provider(entry, executable))
-    {
-        return Some((0, Some(provider)));
+    // `exec -a <launcher> node -e ...` can forge argv[0]. A real launcher
+    // receives Gemini arguments after argv[0], not Node's inline evaluator.
+    let forged_inline_runtime = args
+        .get(1)
+        .is_some_and(|arg| matches!(arg.split('=').next(), Some("-e" | "--eval")));
+    if !forged_inline_runtime {
+        if let Some(provider) = args
+            .first()
+            .and_then(|entry| runtime_launcher_provider(entry, executable))
+        {
+            return Some((0, Some(provider)));
+        }
     }
     let index = entry_index(args)?;
     let provider = runtime_launcher_provider(args.get(index)?, executable);
@@ -499,7 +509,10 @@ pub(super) fn instance_key(name: &str, exe: &str, args: &[String]) -> String {
                 .iter()
                 .find_map(|(expected, provider)| suffix(&path(entry), expected).then_some(provider))
             {
-                if matches!(provider.as_str(), "cline" | "kilo" | "crush" | "hermes") {
+                if matches!(
+                    provider.as_str(),
+                    "cline" | "kilo" | "crush" | "gemini" | "hermes"
+                ) {
                     return cli_instance_key(provider, &args[index + 1..], false);
                 }
             }

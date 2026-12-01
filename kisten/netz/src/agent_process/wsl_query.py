@@ -37,7 +37,9 @@ def runtime_launcher_provider(entry, executable):
     entry_path = path(entry)
     for expected, rule in rules["runtime_launchers"].items():
         if (suffix(entry_path, expected) and executable in rule["runtimes"]
-                and suffix(path(os.path.realpath(entry)), rule["target_suffix"])):
+                and os.path.exists(entry)
+                and any(suffix(path(os.path.realpath(entry)), target)
+                        for target in rule["target_suffixes"])):
             return rule["provider"]
     return None
 
@@ -74,7 +76,8 @@ def entry_index(args):
     return None
 
 def entry_index_with_launcher(args, executable):
-    if args:
+    forged_inline_runtime = len(args) > 1 and args[1].split("=", 1)[0] in ("-e", "--eval")
+    if args and not forged_inline_runtime:
         provider = runtime_launcher_provider(args[0], executable)
         if provider:
             return 0, provider
@@ -287,7 +290,7 @@ def instance_key(name, exe, args):
             index += 1
         if index < len(args):
             provider = next((provider for expected, provider in sorted(rules["entries"].items()) if suffix(path(args[index]), expected)), None)
-            if provider in ("cline", "kilo", "crush", "hermes"):
+            if provider in ("cline", "kilo", "crush", "gemini", "hermes"):
                 return cli_instance_key(provider, args[index + 1:], False)
             digest = hashlib.sha256()
             for arg in args[index + 1:]:

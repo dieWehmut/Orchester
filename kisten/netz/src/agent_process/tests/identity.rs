@@ -275,16 +275,19 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
     let root = fixture.0.join("CaseSensitive");
     let bin = root.join("bin");
     let target = root.join("lib/node_modules/@google/gemini-cli/bundle/gemini.js");
+    let legacy_target = root.join("lib/node_modules/@google/gemini-cli/dist/index.js");
     let unrelated = root.join("unrelated.js");
     let bare = root.join("tmp/gemini");
     let untrusted = root.join("untrusted/bin/gemini");
     let docs = root.join("docs/gemini.md");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(legacy_target.parent().unwrap()).unwrap();
     std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
     std::fs::create_dir_all(untrusted.parent().unwrap()).unwrap();
     std::fs::create_dir_all(docs.parent().unwrap()).unwrap();
     std::fs::write(&target, "").unwrap();
+    std::fs::write(&legacy_target, "").unwrap();
     std::fs::write(&unrelated, "not the Gemini bundle\n").unwrap();
     std::fs::write(&docs, "gemini launcher documentation\n").unwrap();
 
@@ -296,10 +299,27 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
     .unwrap();
     symlink(&target, &bare).unwrap();
     symlink(&unrelated, &untrusted).unwrap();
+    let legacy_launcher = root.join("legacy/bin/gemini");
+    std::fs::create_dir_all(legacy_launcher.parent().unwrap()).unwrap();
+    symlink(
+        "../../lib/node_modules/@google/gemini-cli/dist/index.js",
+        &legacy_launcher,
+    )
+    .unwrap();
+    let dangling_launcher = root.join("dangling/bin/gemini");
+    std::fs::create_dir_all(dangling_launcher.parent().unwrap()).unwrap();
+    symlink(
+        "../../lib/node_modules/@google/gemini-cli/bundle/missing.js",
+        &dangling_launcher,
+    )
+    .unwrap();
 
     let node = bin.join("node");
     let node = node.to_str().unwrap();
     let launcher = launcher.to_str().unwrap();
+    let legacy_launcher = legacy_launcher.to_str().unwrap();
+    let dangling_launcher = dangling_launcher.to_str().unwrap();
+    let bundle_target = target.to_str().unwrap();
     let bare = bare.to_str().unwrap();
     let untrusted = untrusted.to_str().unwrap();
     let docs = docs.to_str().unwrap();
@@ -312,6 +332,15 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
         Some("gemini"),
     );
     check("MainThread", node, &[launcher, "--version"], None);
+    check("MainThread", node, &[launcher, "-e", "0"], None);
+    check("MainThread", node, &[launcher, "--eval=0"], None);
+    check(
+        "MainThread",
+        node,
+        &[legacy_launcher, "--acp"],
+        Some("gemini"),
+    );
+    check("MainThread", node, &[dangling_launcher, "--acp"], None);
     check("MainThread", node, &["node", launcher, "mcp", "list"], None);
     check("MainThread", node, &[bare, "--acp"], None);
     check(
@@ -332,7 +361,7 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
     let child_args = vec![
         "node".to_owned(),
         "--max-old-space-size=2961".to_owned(),
-        launcher.to_owned(),
+        bundle_target.to_owned(),
         "--acp".to_owned(),
     ];
     assert_eq!(
@@ -342,14 +371,17 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
 
     let rows = serde_json::json!([
         {"pid": 1, "name": "MainThread", "exe": node, "args": [launcher, "--acp"]},
-        {"pid": 2, "parent": 1, "name": "MainThread", "exe": node, "args": ["node", "--max-old-space-size=2961", launcher, "--acp"]},
-        {"pid": 3, "name": "MainThread", "exe": node, "args": [bare, "--acp"]},
-        {"pid": 4, "name": "MainThread", "exe": node, "args": [untrusted, "--acp"]},
-        {"pid": 5, "name": "MainThread", "exe": node, "args": ["node", docs, "--prompt", launcher]}
+        {"pid": 2, "parent": 1, "name": "MainThread", "exe": node, "args": ["node", "--max-old-space-size=2961", bundle_target, "--acp"]},
+        {"pid": 3, "name": "MainThread", "exe": node, "args": [legacy_launcher, "--acp"]},
+        {"pid": 4, "name": "MainThread", "exe": node, "args": [dangling_launcher, "--acp"]},
+        {"pid": 5, "name": "MainThread", "exe": node, "args": [launcher, "-e", "0"]},
+        {"pid": 6, "name": "MainThread", "exe": node, "args": [bare, "--acp"]},
+        {"pid": 7, "name": "MainThread", "exe": node, "args": [untrusted, "--acp"]},
+        {"pid": 8, "name": "MainThread", "exe": node, "args": ["node", docs, "--prompt", launcher]}
     ]);
     let result = wsl_fixture(&rows);
     assert!(result.complete);
-    assert_eq!(result.counts, BTreeMap::from([("gemini".to_owned(), 1)]));
+    assert_eq!(result.counts, BTreeMap::from([("gemini".to_owned(), 2)]));
 }
 
 #[test]
