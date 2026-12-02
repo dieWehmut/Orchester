@@ -30,6 +30,7 @@ test('Pages path filters cover every checked-in input used by stack verification
     'package.json',
     'pnpm-lock.yaml',
     'pnpm-workspace.yaml',
+    'tsconfig.base.json',
     'apps/stack.manifest.json',
     'apps/web/package.json',
     'apps/web/vite.config.ts',

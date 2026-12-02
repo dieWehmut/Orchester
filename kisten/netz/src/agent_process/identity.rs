@@ -8,11 +8,19 @@ const MAX_ARGS: usize = 64;
 pub(super) const MAX_METADATA_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
+struct RuntimeLauncherRule {
+    provider: String,
+    runtimes: Vec<String>,
+    target_suffixes: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct Rules {
     primary: BTreeMap<String, String>,
     runtimes: Vec<String>,
     candidates: Vec<String>,
     entries: BTreeMap<String, String>,
+    runtime_launchers: BTreeMap<String, RuntimeLauncherRule>,
     runtime_value_flags: Vec<String>,
     runtime_switch_flags: Vec<String>,
     maintenance: Vec<String>,
@@ -70,6 +78,36 @@ pub(super) fn is_candidate(name: &str) -> bool {
 fn suffix(value: &str, suffix: &str) -> bool {
     value == suffix || value.ends_with(&format!("/{suffix}"))
 }
+
+fn runtime_inline_evaluator(args: &[String]) -> bool {
+    // A forged argv[0] can name an existing launcher alias while the Node/Bun
+    // runtime evaluates inline code. Runtime flags may precede the evaluator,
+    // so inspect the complete bounded argv rather than only args[1].
+    args.iter().skip(1).any(|arg| {
+        matches!(
+            arg.split('=').next(),
+            Some("-e" | "--eval" | "-p" | "--print" | "-c" | "-pe")
+        )
+    })
+}
+
+fn runtime_launcher_provider(entry: &str, executable: &str) -> Option<&'static str> {
+    let entry_path = path(entry);
+    let (_, launcher) = rules().runtime_launchers.iter().find(|(expected, rule)| {
+        suffix(&entry_path, expected)
+            && rule
+                .runtimes
+                .iter()
+                .any(|runtime| runtime.as_str() == executable)
+    })?;
+    let target = path(&std::fs::canonicalize(entry).ok()?.to_string_lossy());
+    launcher
+        .target_suffixes
+        .iter()
+        .any(|expected| suffix(&target, expected))
+        .then_some(launcher.provider.as_str())
+}
+
 fn cursor_cli_file(value: &str) -> Option<&str> {
     let (_, versioned) = value.rsplit_once("/cursor-agent/versions/")?;
     let (version, file) = versioned.split_once('/')?;
@@ -102,6 +140,25 @@ fn entry_index(args: &[String]) -> Option<usize> {
         }
     }
     None
+}
+
+fn entry_index_with_launcher(
+    args: &[String],
+    executable: &str,
+) -> Option<(usize, Option<&'static str>)> {
+    // `exec -a <launcher> node -e ...` can forge argv[0]. Reject all inline
+    // evaluator forms before trusting an alias, including runtime flag prefixes.
+    if !runtime_inline_evaluator(args) {
+        if let Some(provider) = args
+            .first()
+            .and_then(|entry| runtime_launcher_provider(entry, executable))
+        {
+            return Some((0, Some(provider)));
+        }
+    }
+    let index = entry_index(args)?;
+    let provider = runtime_launcher_provider(args.get(index)?, executable);
+    Some((index, provider))
 }
 
 /// `args` must be a bounded prefix. Trailing CLI prompts and keys are never
@@ -183,7 +240,7 @@ pub(super) fn classify(name: &str, exe: &str, args: &[String]) -> Option<String>
     {
         return Some("openclaw".to_owned());
     }
-    let mut index = entry_index(args)?;
+    let (mut index, launcher_provider) = entry_index_with_launcher(args, &executable)?;
     let mut entry = path(args.get(index)?);
     if suffix(&entry, "dsh desktop/resources/harness-node-entry.mjs") {
         index += 1;
@@ -197,10 +254,14 @@ pub(super) fn classify(name: &str, exe: &str, args: &[String]) -> Option<String>
     if cursor_cli_file(&entry) == Some("index.js") {
         return Some("cursor".to_owned());
     }
-    let provider = rules()
-        .entries
-        .iter()
-        .find_map(|(expected, provider)| suffix(&entry, expected).then_some(provider))?;
+    let provider = if let Some(provider) = launcher_provider {
+        provider
+    } else {
+        rules()
+            .entries
+            .iter()
+            .find_map(|(expected, provider)| suffix(&entry, expected).then_some(provider))?
+    };
     if provider == "deepseek" && dsh_maintenance(&args[index + 1..]) {
         return None;
     }
@@ -215,7 +276,7 @@ pub(super) fn classify(name: &str, exe: &str, args: &[String]) -> Option<String>
     {
         return None;
     }
-    Some(provider.clone())
+    Some(provider.to_owned())
 }
 
 fn desktop_provider(exe: &str) -> Option<&str> {
@@ -424,13 +485,15 @@ pub(super) fn bounded_args<'a>(
 /// The canonical entry stays in memory. Matching entries prevent unrelated
 /// services of the same provider from being collapsed as supervisors.
 pub(super) fn instance_key(name: &str, exe: &str, args: &[String]) -> String {
-    if desktop_provider(&path(exe)).is_some() {
-        return format!("desktop:{}", path(exe));
+    let exe = path(exe);
+    if desktop_provider(&exe).is_some() {
+        return format!("desktop:{exe}");
     }
+    let executable = basename(&exe);
     if rules().primary.contains_key(&basename(name)) {
         return format!("native:{}", basename(name));
     }
-    if let Some(provider) = rules().native_cli.get(&basename(exe)) {
+    if let Some(provider) = rules().native_cli.get(&executable) {
         return cli_instance_key(provider, args.get(1..).unwrap_or_default(), true);
     }
     if args
@@ -439,7 +502,10 @@ pub(super) fn instance_key(name: &str, exe: &str, args: &[String]) -> String {
     {
         return "openclaw:gateway-title".to_owned();
     }
-    if let Some(mut index) = entry_index(args) {
+    if let Some((mut index, launcher_provider)) = entry_index_with_launcher(args, &executable) {
+        if let Some(provider) = launcher_provider {
+            return cli_instance_key(provider, &args[index + 1..], false);
+        }
         if suffix(
             &path(&args[index]),
             "dsh desktop/resources/harness-node-entry.mjs",
@@ -452,7 +518,10 @@ pub(super) fn instance_key(name: &str, exe: &str, args: &[String]) -> String {
                 .iter()
                 .find_map(|(expected, provider)| suffix(&path(entry), expected).then_some(provider))
             {
-                if matches!(provider.as_str(), "cline" | "kilo" | "crush" | "hermes") {
+                if matches!(
+                    provider.as_str(),
+                    "cline" | "kilo" | "crush" | "gemini" | "hermes"
+                ) {
                     return cli_instance_key(provider, &args[index + 1..], false);
                 }
             }
@@ -465,7 +534,7 @@ pub(super) fn instance_key(name: &str, exe: &str, args: &[String]) -> String {
             return format!("{}:{:x}", canonical_entry(&path(entry)), digest.finalize());
         }
     }
-    path(exe)
+    exe
 }
 
 fn cli_instance_key(provider: &str, args: &[String], native: bool) -> String {

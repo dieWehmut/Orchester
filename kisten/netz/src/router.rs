@@ -144,6 +144,11 @@ fn api_router() -> Router<ServerContext> {
             "/models/providers/{provider}/discover",
             post(crate::model_catalog::provider_discover_handler),
         )
+        .route(
+            "/models/discover",
+            post(crate::model_catalog::draft_provider_discover_handler)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/runs", post(start_run_handler))
         .route("/runs/{id}", get(snapshot_run_handler))
         .route("/runs/{id}/replay", post(replay_run_handler))

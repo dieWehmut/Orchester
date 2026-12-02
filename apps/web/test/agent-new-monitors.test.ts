@@ -82,6 +82,12 @@ describe('new monitors through the shared status API and fleet', () => {
       props: { snapshot: store.snapshot, status: store.status },
       global: { plugins: [createI18n('zh-CN')] },
     })
+    const attention = panel.get('[data-agent-group="attention"]')
+    expect(attention.get('[data-agent-group-toggle]').attributes('aria-expanded')).toBe('false')
+    await attention.get('[data-agent-group-toggle]').trigger('click')
+    while (attention.find('[data-agent-show-more]').exists()) {
+      await attention.get('[data-agent-show-more]').trigger('click')
+    }
     for (const provider of providers) {
       const row = panel.get(`[data-agent-id="${provider.provider}"]`)
       expect(row.text()).toContain(provider.displayName)

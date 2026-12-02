@@ -9,9 +9,9 @@ use orchester_laufzeit::harness::service::{
     load_self_agent_permissions, load_self_agent_resume_catalog, load_self_agent_status,
     provider_draft, resolve_credential_target, store_provider_credential, wire_provider_reference,
     write_self_agent_provider, ConfigWiring, CredentialEntryError, CredentialTarget,
-    CredentialUpdate, ProductionSelfAgentRuntime, ProviderDraft, ProviderEdit, ProviderEditError,
-    RunEventSink, SelfAgentActiveModel, SelfAgentConfigView, SelfAgentModelCatalog,
-    SelfAgentModelCatalogError, SelfAgentModelChoice, SelfAgentModelSession,
+    CredentialUpdate, ModelDiscoveryError, ProductionSelfAgentRuntime, ProviderDraft, ProviderEdit,
+    ProviderEditError, RunEventSink, SelfAgentActiveModel, SelfAgentConfigView,
+    SelfAgentModelCatalog, SelfAgentModelCatalogError, SelfAgentModelChoice, SelfAgentModelSession,
     SelfAgentPermissionSnapshot, SelfAgentResumeCatalog, SelfAgentResumeCatalogError,
     SelfAgentRunOutcome, SelfAgentRuntimeBuildError, SelfAgentRuntimeError, SelfAgentStatus,
     SelfAgentStatusError,
@@ -49,6 +49,8 @@ pub enum SelfAgentHostError {
     Credential(#[from] CredentialEntryError),
     #[error(transparent)]
     ProviderEdit(#[from] ProviderEditError),
+    #[error(transparent)]
+    Discovery(#[from] ModelDiscoveryError),
     #[error("self-agent runtime initialization failed")]
     Initialization,
 }
@@ -524,6 +526,30 @@ impl SelfAgentHost {
             }
             .into()
         })
+    }
+
+    pub async fn discover_draft_provider_models(
+        &self,
+        draft: &ProviderDraft,
+        api_key: Option<SecretString>,
+        cancel: CancellationToken,
+    ) -> Result<
+        Vec<orchester_laufzeit::harness::service::DiscoveredProviderModel>,
+        SelfAgentHostError,
+    > {
+        let credentials = KeyringCredentialStore::new();
+        let transport = orchester_laufzeit::harness::provider::ReqwestHttpTransport::new()
+            .map_err(ModelDiscoveryError::Transport)?;
+        Ok(
+            orchester_laufzeit::harness::service::discover_draft_provider_models(
+                &credentials,
+                draft,
+                api_key,
+                &transport,
+                cancel,
+            )
+            .await?,
+        )
     }
 
     pub fn provider_profiles(

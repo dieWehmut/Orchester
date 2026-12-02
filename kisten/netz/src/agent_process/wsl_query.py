@@ -33,6 +33,21 @@ def basename(value):
 def suffix(value, expected):
     return value == expected or value.endswith("/" + expected)
 
+def runtime_inline_evaluator(args):
+    # Runtime flags may precede an inline evaluator after argv[0] is forged.
+    return any(arg.split("=", 1)[0] in ("-e", "--eval", "-p", "--print", "-c", "-pe")
+               for arg in args[1:])
+
+def runtime_launcher_provider(entry, executable):
+    entry_path = path(entry)
+    for expected, rule in rules["runtime_launchers"].items():
+        if (suffix(entry_path, expected) and executable in rule["runtimes"]
+                and os.path.exists(entry)
+                and any(suffix(path(os.path.realpath(entry)), target)
+                        for target in rule["target_suffixes"])):
+            return rule["provider"]
+    return None
+
 def candidate(name):
     name = basename(name)
     return (name in rules["primary"] or name in rules["desktop_services"]
@@ -64,6 +79,16 @@ def entry_index(args):
         else:
             return index
     return None
+
+def entry_index_with_launcher(args, executable):
+    if args and not runtime_inline_evaluator(args):
+        provider = runtime_launcher_provider(args[0], executable)
+        if provider:
+            return 0, provider
+    index = entry_index(args)
+    if index is None:
+        return None
+    return index, runtime_launcher_provider(args[index], executable)
 
 def classify(name, exe, args):
     name, exe = basename(name), path(exe)
@@ -105,9 +130,10 @@ def classify(name, exe, args):
             return provider if provider and not cli_maintenance(provider, args[module_index + 2:]) else None
     if args and basename(args[0]) == "openclaw-gateway":
         return "openclaw"
-    index = entry_index(args)
-    if index is None:
+    indexed = entry_index_with_launcher(args, executable)
+    if indexed is None:
         return None
+    index, launcher_provider = indexed
     entry = path(args[index])
     if suffix(entry, "dsh desktop/resources/harness-node-entry.mjs"):
         index += 1
@@ -118,8 +144,8 @@ def classify(name, exe, args):
             return None
     if cursor_cli_file(entry) == "index.js":
         return "cursor"
-    provider = next((provider for expected, provider in rules["entries"].items()
-                     if suffix(entry, expected)), None)
+    provider = launcher_provider or next((provider for expected, provider in rules["entries"].items()
+                                          if suffix(entry, expected)), None)
     if provider == "deepseek" and dsh_maintenance(args[index + 1:]):
         return None
     if provider == "qwen" and qwen_maintenance(args[index + 1:]):
@@ -259,13 +285,16 @@ def instance_key(name, exe, args):
         return cli_instance_key(rules["native_cli"][basename(exe)], args[1:], True)
     if args and basename(args[0]) == "openclaw-gateway":
         return "openclaw:gateway-title"
-    index = entry_index(args)
-    if index is not None:
+    indexed = entry_index_with_launcher(args, basename(exe))
+    if indexed is not None:
+        index, launcher_provider = indexed
+        if launcher_provider:
+            return cli_instance_key(launcher_provider, args[index + 1:], False)
         if suffix(path(args[index]), "dsh desktop/resources/harness-node-entry.mjs"):
             index += 1
         if index < len(args):
             provider = next((provider for expected, provider in sorted(rules["entries"].items()) if suffix(path(args[index]), expected)), None)
-            if provider in ("cline", "kilo", "crush", "hermes"):
+            if provider in ("cline", "kilo", "crush", "gemini", "hermes"):
                 return cli_instance_key(provider, args[index + 1:], False)
             digest = hashlib.sha256()
             for arg in args[index + 1:]:

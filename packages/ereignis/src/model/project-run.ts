@@ -109,7 +109,7 @@ function projectEventCollection(
   const orderedEvents = [...byKey.values()].sort(
     (left, right) => left.sequence - right.sequence,
   )
-  const lastObservedSequence = orderedEvents.at(-1)!.sequence
+  const lastObservedSequence = orderedEvents[orderedEvents.length - 1]!.sequence
   if (options.headSequence !== undefined && lastObservedSequence > options.headSequence) {
     throw new RangeError('event sequence cannot exceed snapshot head')
   }

@@ -1,13 +1,14 @@
 use axum::{
     body::{to_bytes, Body},
+    extract::State,
     http::{header, HeaderMap, Request, StatusCode},
-    Router,
+    Json, Router,
 };
 use orchester_anwendung::OrchesterPaths;
 use orchester_laufzeit::harness::config::{ConfigLoader, ConfigValue};
 use orchester_netz::{app_router, ServerContext, ServerControl};
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::Arc};
 use tower::ServiceExt;
 
 struct Workspace(PathBuf);
@@ -124,6 +125,33 @@ async fn json_body(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+type DiscoveryCapture = Arc<tokio::sync::Mutex<Option<Option<String>>>>;
+
+async fn fake_model_directory(
+    State(capture): State<DiscoveryCapture>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    *capture.lock().await = Some(authorization);
+    Json(json!({
+        "data": [
+            {"id": "draft-model", "display_name": "Draft model"},
+            {"id": "second-model"}
+        ]
+    }))
+}
+
+fn discovery_request(body: Value) -> Request<Body> {
+    Request::post("/api/v1/models/discover")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-request-id", "provider-discovery-test")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn adding_a_provider_persists_only_a_reference_and_matches_the_next_catalog() {
     let workspace = Workspace::new();
@@ -148,6 +176,86 @@ async fn adding_a_provider_persists_only_a_reference_and_matches_the_next_catalo
         .await
         .unwrap();
     assert_eq!(saved, json_body(next).await);
+}
+
+#[tokio::test]
+async fn draft_discovery_uses_local_http_and_never_persists_or_returns_the_key() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let capture: DiscoveryCapture = Arc::new(tokio::sync::Mutex::new(None));
+    let server = tokio::spawn({
+        let capture = capture.clone();
+        async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/v1/models", axum::routing::get(fake_model_directory))
+                    .with_state(capture),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let workspace = Workspace::new();
+    let before = fs::read(workspace.config()).ok();
+    let response = workspace
+        .router()
+        .await
+        .oneshot(discovery_request(json!({
+            "provider": "local-draft",
+            "name": "Local draft",
+            "base_url": format!("http://{address}/v1"),
+            "wire_api": "responses",
+            "api_key": "draft-route-canary"
+        })))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let response = json_body(response).await;
+    assert_eq!(response["models"][0]["model"], "draft-model");
+    assert_eq!(response["models"][0]["display_name"], "Draft model");
+    assert_eq!(response["models"][1]["model"], "second-model");
+    assert!(!response.to_string().contains("draft-route-canary"));
+    assert_eq!(before, fs::read(workspace.config()).ok());
+    assert_eq!(
+        *capture.lock().await,
+        Some(Some("Bearer draft-route-canary".to_owned()))
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_discovery_refuses_non_loopback_http_and_url_authority_injection() {
+    let workspace = Workspace::new();
+    let client = workspace.router().await;
+    for base_url in [
+        "http://provider.example/v1",
+        "https://user:password@provider.example/v1",
+        "https://@provider.example/v1",
+        "https://:@provider.example/v1",
+        "https://provider.example/v1?token=private",
+        "https://provider.example/v1#private",
+    ] {
+        let response = client
+            .clone()
+            .oneshot(discovery_request(json!({
+                "provider": "unsafe-draft",
+                "name": "Unsafe draft",
+                "base_url": base_url,
+                "wire_api": "responses",
+                "api_key": "draft-route-canary"
+            })))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let error = json_body(response).await;
+        assert_eq!(error["code"], "validation_failed");
+        assert!(!error.to_string().contains("draft-route-canary"));
+    }
 }
 
 #[cfg(windows)]

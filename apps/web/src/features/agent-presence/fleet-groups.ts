@@ -10,6 +10,8 @@ export interface AgentFleetGroup {
   readonly activeWindowQuality: AgentCountQuality
 }
 
+export const AGENT_FLEET_PAGE_SIZE = 5
+
 const GROUP_ORDER: readonly AgentPresenceGroupKey[] = ['active', 'ready', 'attention']
 
 export function agentPresenceGroupKey(agent: AgentRuntimeSummaryDto): AgentPresenceGroupKey {

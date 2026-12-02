@@ -15,6 +15,14 @@ export function normalizeAddress(input: string): string {
   return url.origin
 }
 export class RemoteError extends Error { constructor(readonly status: number, message: string) { super(message) } }
+
+// AbortSignal.timeout only exists from Chromium 103; the stock Android 11
+// WebView ships Chromium 83, so build an equivalent controller by hand.
+function timeoutSignal(ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
 export class RemoteClient {
   constructor(readonly address: string, private token = '') {}
   async request<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
@@ -26,8 +34,13 @@ export class RemoteClient {
       const response = await CapacitorHttp.request({ url, method, headers, data, responseType:'json', connectTimeout:10000, readTimeout:20000, disableRedirects:true })
       status = response.status; body = response.data
     } else {
-      const response = await fetch(url, { method, headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }), signal: AbortSignal.timeout(20000), redirect:'error', credentials:'omit' })
-      status = response.status; const raw = await response.text(); try { body = raw ? JSON.parse(raw) : undefined } catch { body = raw }
+      const timeout = timeoutSignal(20000)
+      try {
+        const response = await fetch(url, { method, headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }), signal: timeout.signal, redirect:'error', credentials:'omit' })
+        status = response.status; const raw = await response.text(); try { body = raw ? JSON.parse(raw) : undefined } catch { body = raw }
+      } finally {
+        timeout.clear()
+      }
     }
     if (status < 200 || status >= 300) {
       let message = `请求失败 (${status})，请检查电脑服务和配对码`

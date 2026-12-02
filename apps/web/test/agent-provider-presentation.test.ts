@@ -8,7 +8,7 @@ describe('agent provider presentation', () => {
     { key: 'gemini', label: 'Google', tone: 'info' },
     { key: 'antigravity', label: 'Google', tone: 'accent' },
     { key: 'cursor', label: 'Cursor', tone: 'neutral' },
-    { key: 'workbuddy', label: 'Tencent', tone: 'accent' },
+    { key: 'workbuddy', label: 'Tencent · China', tone: 'accent' },
     { key: 'qwen', label: 'Qwen', tone: 'info' },
     { key: 'openclaw', label: 'OpenClaw', tone: 'accent' },
   ])('identifies $key independently of an unknown runtime icon', ({ key, label, tone }) => {

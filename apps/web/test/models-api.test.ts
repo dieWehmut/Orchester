@@ -55,6 +55,32 @@ describe('model catalog API client', () => {
     expect(get).toHaveBeenCalledWith('/models')
   })
 
+  it('discovers models by encoded provider id without putting credentials in the request', async () => {
+    const discovery = { models: [{ model: 'model-one', display_name: 'Model One' }] }
+    const post = vi.fn(async () => discovery)
+    const api = createModelsApi({ post } as unknown as HttpClient)
+    const controller = new AbortController()
+
+    await expect(api.discoverProvider('relay/team', { signal: controller.signal })).resolves.toEqual(discovery)
+
+    expect(post).toHaveBeenCalledWith(
+      '/models/providers/relay%2Fteam/discover',
+      {},
+      { signal: controller.signal },
+    )
+  })
+
+  it('rejects a malformed provider discovery response', async () => {
+    const api = createModelsApi({
+      post: vi.fn(async () => ({ models: [{ id: 'missing-model-field' }] })),
+    } as unknown as HttpClient)
+
+    await expect(api.discoverProvider('relay')).rejects.toMatchObject({
+      code: 'runtime_error',
+      retryable: false,
+    })
+  })
+
   it('forwards an AbortSignal without changing the endpoint', async () => {
     const get = vi.fn(async () => catalog)
     const api = createModelsApi({ get } as unknown as HttpClient)
@@ -98,4 +124,12 @@ describe('model catalog API client', () => {
       retryable: false,
     })
   })
+})
+
+it('discovers a provider draft without saving its credentials', async () => {
+  const controller = new AbortController()
+  const post = vi.fn(async () => ({ models: [{ model: 'draft-model' }] }))
+  const api = createModelsApi({ post } as unknown as HttpClient)
+  await expect(api.discoverDraftProvider({ provider: 'draft', name: 'Draft', base_url: 'https://example.com/v1', wire_api: 'responses', api_key: 'fixture-key' }, { signal: controller.signal })).resolves.toEqual({ models: [{ model: 'draft-model' }] })
+  expect(post).toHaveBeenCalledWith('/models/discover', { provider: 'draft', name: 'Draft', base_url: 'https://example.com/v1', wire_api: 'responses', api_key: 'fixture-key' }, { signal: controller.signal })
 })

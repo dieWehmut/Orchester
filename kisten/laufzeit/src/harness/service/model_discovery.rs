@@ -1,16 +1,19 @@
-//! Bounded, read-only discovery from an already configured model provider.
+//! Bounded, read-only discovery from configured and draft model providers.
 use std::{collections::BTreeSet, time::Duration};
 
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::harness::{
-    config::{ConfigError, UserConfig, ANTHROPIC_WIRE_API},
-    credentials::CredentialStore,
+    config::{ConfigError, UserConfig, ANTHROPIC_WIRE_API, RESPONSES_WIRE_API},
+    credentials::{CredentialStore, ProviderSecret},
     provider::{CredentialHeader, HttpRequest, HttpTransport, HttpTransportError},
 };
+
+use super::provider_editor::ProviderDraft;
 
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 const MODEL_LIMIT: usize = 1000;
@@ -27,6 +30,8 @@ pub enum ModelDiscoveryError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Transport(#[from] HttpTransportError),
+    #[error("provider discovery draft is invalid")]
+    InvalidDraft,
     #[error("provider did not return an available model directory")]
     Unavailable,
     #[error("provider returned an invalid or oversized model directory")]
@@ -54,10 +59,92 @@ where
     } else {
         None
     };
-    let mut request = HttpRequest::get(models_endpoint(&profile.base_url)?, authorization)?
+    discover_models(
+        &profile.base_url,
+        &profile.wire_api,
+        authorization,
+        transport,
+        cancel,
+    )
+    .await
+}
+
+/// Discover models for the values currently held by a provider editor.
+///
+/// A non-empty draft key is used only for this request. An empty key falls back
+/// to a credential already stored under the same provider identifier, which is
+/// the safe workflow when an editor reuses an existing provider ID. Neither path
+/// writes configuration or retains the secret after the request.
+pub async fn discover_draft_provider_models<S, T>(
+    credentials: &S,
+    draft: &ProviderDraft,
+    draft_api_key: Option<SecretString>,
+    transport: &T,
+    cancel: CancellationToken,
+) -> Result<Vec<DiscoveredProviderModel>, ModelDiscoveryError>
+where
+    S: CredentialStore + ?Sized,
+    T: HttpTransport + ?Sized,
+{
+    let provider = draft.provider.trim();
+    let base_url = draft.base_url.trim();
+    if provider.is_empty()
+        || provider.len() > 120
+        || !provider
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        || base_url.is_empty()
+        || base_url.len() > 256
+        || base_url.chars().any(char::is_control)
+    {
+        return Err(ModelDiscoveryError::InvalidDraft);
+    }
+
+    let draft_api_key = match draft_api_key {
+        Some(key) if key.expose_secret().trim().is_empty() => None,
+        Some(key)
+            if key.expose_secret().len() > 4096
+                || key.expose_secret().chars().any(char::is_control) =>
+        {
+            return Err(ModelDiscoveryError::InvalidDraft);
+        }
+        key => key,
+    };
+    let authorization = match draft_api_key {
+        Some(key) => Some(ProviderSecret::new(key)),
+        None => credentials
+            .get(provider)
+            .map_err(ConfigError::from)?
+            .map(ProviderSecret::new),
+    };
+
+    discover_models(
+        base_url,
+        draft.wire_api.trim(),
+        authorization,
+        transport,
+        cancel,
+    )
+    .await
+}
+
+async fn discover_models<T>(
+    base_url: &str,
+    wire_api: &str,
+    authorization: Option<ProviderSecret>,
+    transport: &T,
+    cancel: CancellationToken,
+) -> Result<Vec<DiscoveredProviderModel>, ModelDiscoveryError>
+where
+    T: HttpTransport + ?Sized,
+{
+    if !matches!(wire_api, RESPONSES_WIRE_API | ANTHROPIC_WIRE_API) {
+        return Err(ModelDiscoveryError::InvalidDraft);
+    }
+    let mut request = HttpRequest::get(models_endpoint(base_url)?, authorization)?
         .with_timeout(Duration::from_secs(15))?
         .with_response_limit(RESPONSE_LIMIT)?;
-    if profile.wire_api == ANTHROPIC_WIRE_API {
+    if wire_api == ANTHROPIC_WIRE_API {
         request = request
             .with_credential_header(CredentialHeader::ApiKey)
             .with_protocol_headers(vec![("anthropic-version", "2023-06-01")])?;
@@ -69,8 +156,11 @@ where
     parse_directory(response.body())
 }
 
-fn models_endpoint(base_url: &str) -> Result<Url, HttpTransportError> {
-    let mut endpoint = Url::parse(base_url).map_err(|_| HttpTransportError::InvalidRequest)?;
+fn models_endpoint(base_url: &str) -> Result<Url, ModelDiscoveryError> {
+    if has_authority_userinfo(base_url) {
+        return Err(ModelDiscoveryError::InvalidDraft);
+    }
+    let mut endpoint = Url::parse(base_url).map_err(|_| ModelDiscoveryError::InvalidDraft)?;
     // Match the inference adapter's handling of root, /v1, relay prefixes and
     // complete inference endpoints without accepting a provider-supplied URL.
     let base = endpoint.path().trim_end_matches('/');
@@ -87,8 +177,18 @@ fn models_endpoint(base_url: &str) -> Result<Url, HttpTransportError> {
         format!("{base}/v1/models")
     };
     endpoint.set_path(&path);
-    HttpRequest::get(endpoint.clone(), None)?;
+    HttpRequest::get(endpoint.clone(), None).map_err(|_| ModelDiscoveryError::InvalidDraft)?;
     Ok(endpoint)
+}
+
+fn has_authority_userinfo(value: &str) -> bool {
+    let Some((_, authority_and_path)) = value.split_once("://") else {
+        return false;
+    };
+    authority_and_path
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|authority| authority.contains('@'))
 }
 
 #[derive(Deserialize)]
@@ -142,6 +242,56 @@ fn parse_directory(bytes: &[u8]) -> Result<Vec<DiscoveredProviderModel>, ModelDi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::credentials::InMemoryCredentialStore;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    struct CapturingTransport {
+        request: Mutex<Option<HttpRequest>>,
+    }
+
+    impl CapturingTransport {
+        fn new() -> Self {
+            Self {
+                request: Mutex::new(None),
+            }
+        }
+
+        fn take_request(&self) -> HttpRequest {
+            self.request
+                .lock()
+                .expect("captured request lock")
+                .take()
+                .expect("transport captured one request")
+        }
+    }
+
+    #[async_trait]
+    impl HttpTransport for CapturingTransport {
+        async fn send(
+            &self,
+            request: HttpRequest,
+            _cancel: CancellationToken,
+        ) -> Result<crate::harness::provider::HttpResponse, HttpTransportError> {
+            *self.request.lock().expect("captured request lock") = Some(request);
+            crate::harness::provider::HttpResponse::new(
+                200,
+                None,
+                br#"{"data":[{"id":"draft-model","display_name":"Draft model"}]}"#.to_vec(),
+            )
+        }
+    }
+
+    fn draft(wire_api: &str) -> ProviderDraft {
+        ProviderDraft {
+            provider: "relay".to_owned(),
+            name: "Relay".to_owned(),
+            base_url: "https://relay.test/v1".to_owned(),
+            wire_api: wire_api.to_owned(),
+            model: String::new(),
+            activate: false,
+        }
+    }
 
     #[test]
     fn discovery_stays_on_the_configured_origin_and_inference_prefix() {
@@ -160,16 +310,82 @@ mod tests {
                 "https://relay.test/openai/v1/responses",
                 "https://relay.test/openai/v1/models",
             ),
+            (
+                "http://localhost:11434/v1",
+                "http://localhost:11434/v1/models",
+            ),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080/v1/models"),
         ] {
             assert_eq!(models_endpoint(base).unwrap().as_str(), expected);
         }
         for bad in [
             "http://public.test/v1",
             "https://user:pass@relay.test",
+            "https://@relay.test/v1",
+            "https://:@relay.test/v1",
             "https://relay.test?token=secret",
+            "https://relay.test/#private",
         ] {
             assert!(models_endpoint(bad).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn draft_discovery_prefers_the_request_key_and_keeps_it_out_of_debug_output() {
+        let credentials = InMemoryCredentialStore::with("relay", "stored-draft-secret");
+        let transport = CapturingTransport::new();
+        let models = discover_draft_provider_models(
+            &credentials,
+            &draft(RESPONSES_WIRE_API),
+            Some(SecretString::new(
+                "request-draft-secret".to_owned().into_boxed_str(),
+            )),
+            &transport,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let request = transport.take_request();
+        assert_eq!(request.method(), "GET");
+        assert_eq!(request.endpoint().as_str(), "https://relay.test/v1/models");
+        assert_eq!(request.timeout(), Duration::from_secs(15));
+        assert_eq!(request.response_limit(), RESPONSE_LIMIT);
+        assert_eq!(request.credential_header(), CredentialHeader::Bearer);
+        assert_eq!(
+            request.authorization().unwrap().as_ref(),
+            "request-draft-secret"
+        );
+        assert!(!format!("{request:?}").contains("request-draft-secret"));
+        assert!(!format!("{request:?}").contains("stored-draft-secret"));
+        assert_eq!(models[0].model, "draft-model");
+        assert_eq!(models[0].display_name.as_deref(), Some("Draft model"));
+    }
+
+    #[tokio::test]
+    async fn empty_draft_key_uses_the_same_provider_id_from_credentials_and_anthropic_headers() {
+        let credentials = InMemoryCredentialStore::with("relay", "stored-draft-secret");
+        let transport = CapturingTransport::new();
+        discover_draft_provider_models(
+            &credentials,
+            &draft(ANTHROPIC_WIRE_API),
+            Some(SecretString::new("   ".to_owned().into_boxed_str())),
+            &transport,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let request = transport.take_request();
+        assert_eq!(request.credential_header(), CredentialHeader::ApiKey);
+        assert_eq!(
+            request.authorization().unwrap().as_ref(),
+            "stored-draft-secret"
+        );
+        assert_eq!(
+            request.protocol_headers(),
+            &[("anthropic-version", "2023-06-01")]
+        );
     }
 
     #[test]

@@ -50,6 +50,10 @@
     "runtimeSnapshotMissing": "The runtime did not return an agent snapshot.",
     "showingLastKnown": "Showing last known status",
     "groupCountLabel": "agents",
+    "disclosure": {
+      "showMore": "Show more ({count})",
+      "showLess": "Show less"
+    },
     "groups": {
       "active": "Active",
       "ready": "Ready",
@@ -205,10 +209,11 @@
     "providers": {
       "description": "Add a model service and choose the model for your next conversation.",
       "add": "Add model service",
-      "name": "Service name",
+      "name": "Display name",
       "namePlaceholder": "A name you recognize",
-      "endpoint": "Service URL",
-      "endpointPlaceholder": "https://example.com/v1",
+      "noModels": "No model configured",
+      "endpoint": "API URL",
+      "endpointPlaceholder": "https://gateway.example/v1",
       "protocol": "API protocol",
       "model": "Model name",
       "modelPlaceholder": "A model supported by this service",
@@ -226,7 +231,11 @@
       "loadFailed": "Unable to load model settings. Check that the local runtime is available, then refresh.",
       "conflict": "This service already exists. Refresh the list before adding another.",
       "validationFailed": "Check the service URL, model name, API protocol and key, then retry.",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "id": "Provider ID",
+      "idPlaceholder": "For example gateway",
+      "idHint": "A unique provider identifier that starts with a lowercase letter. It is also used to derive the credential name.",
+      "idInvalid": "Provider ID must start with a lowercase letter and use only letters, numbers, dots, underscores or hyphens."
     },
     "about": {
       "description": "Orchester pairs a local Rust runtime with a web workspace, a desktop shell and a command-line client."
@@ -326,7 +335,22 @@
       "catalog": "Model catalog",
       "restore": "Restore saved catalog",
       "discover": "Fetch available models",
+      "discovering": "Fetching models…",
+      "discoverForProvider": "Fetch models from {provider}",
+      "discoverSuccess": "Fetched {count} models.",
+      "discoverEmpty": "No models were returned by this provider.",
+      "availableModels": "Available models",
       "addModel": "Add model",
+      "chooseModels": "Choose models",
+      "chooseModelsHint": "Select the available models to add to this provider's model list.",
+      "searchModels": "Search models",
+      "selectAll": "Select all",
+      "clearAll": "Clear all",
+      "updateList": "Update list",
+      "noMatchingModels": "No models match your search.",
+      "editModel": "Model settings",
+      "emptyModels": "No models yet. Fetch available models or add one manually.",
+      "edit": "Edit model",
       "required": "Service name, URL and every model ID are required.",
       "duplicate": "Model profile identifiers must be unique.",
       "inputsRequired": "Select at least one input type for each model.",
