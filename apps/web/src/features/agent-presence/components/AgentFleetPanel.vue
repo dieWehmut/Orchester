@@ -9,7 +9,6 @@ import type { AgentStatusSocketStatus } from '../../../transport/agent-status-so
 import { agentStreamStatusMessageKey } from '../agent-presenter'
 import { groupAgentFleet } from '../fleet-groups'
 import AgentFleetGroup from './AgentFleetGroup.vue'
-import AgentFleetRow from './AgentFleetRow.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -20,7 +19,7 @@ const props = withDefaults(
     selectedAgentId?: string | null
     compact?: boolean
   }>(),
-  { error: null, streamStatus: 'idle', selectedAgentId: null },
+  { error: null, streamStatus: 'idle', selectedAgentId: null, compact: false },
 )
 
 defineEmits<{
@@ -78,15 +77,16 @@ function agentStreamStatusTone(status: AgentStatusSocketStatus): 'neutral' | 'su
         {{ props.error }}
       </InlineAlert>
 
-      <div v-if="props.compact" class="agent-fleet__rows">
-        <div v-for="agent in props.snapshot?.agents ?? []" :key="agent.agent_id" :data-agent-id="agent.agent_id"><AgentFleetRow :agent="agent" compact :selected="agent.agent_id === props.selectedAgentId" @select="$emit('select', $event)" /></div>
-      </div>
-      <div v-else class="agent-fleet__groups">
+      <div
+        class="agent-fleet__groups"
+        :class="{ 'agent-fleet__groups--compact': props.compact }"
+      >
         <AgentFleetGroup
           v-for="group in groups"
           :key="group.key"
           :group="group"
           :selected-agent-id="props.selectedAgentId"
+          :compact="props.compact"
           @select="$emit('select', $event)"
         />
       </div>
@@ -124,6 +124,10 @@ function agentStreamStatusTone(status: AgentStatusSocketStatus): 'neutral' | 'su
 .agent-fleet__groups {
   display: grid;
   gap: var(--space-2);
+}
+
+.agent-fleet__groups--compact {
+  gap: 1px;
 }
 
 .agent-fleet__stale {
