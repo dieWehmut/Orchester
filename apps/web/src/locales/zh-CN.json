@@ -50,6 +50,10 @@
     "runtimeSnapshotMissing": "运行时没有返回智能体快照。",
     "showingLastKnown": "显示最近已知状态",
     "groupCountLabel": "个智能体",
+    "disclosure": {
+      "showMore": "显示更多（还有 {count} 个）",
+      "showLess": "收起"
+    },
     "groups": {
       "active": "活动中",
       "ready": "就绪",
@@ -107,10 +111,6 @@
       "current": "当前：{count}",
       "lastObserved": "上次观察：{count}",
       "unavailable": "来源不可用"
-    },
-    "disclosure": {
-      "showMore": "显示更多（还有 {count} 个）",
-      "showLess": "收起"
     }
   },
   "routes": {
@@ -209,10 +209,11 @@
     "providers": {
       "description": "添加模型服务，选择下一次对话使用的模型。",
       "add": "添加模型服务",
-      "name": "服务名称",
+      "name": "显示名称",
       "namePlaceholder": "便于识别的名称",
-      "endpoint": "服务地址",
-      "endpointPlaceholder": "https://example.com/v1",
+      "noModels": "尚未配置模型",
+      "endpoint": "API 地址",
+      "endpointPlaceholder": "https://gateway.example/v1",
       "protocol": "API 协议",
       "model": "模型名称",
       "modelPlaceholder": "输入服务支持的模型名称",
@@ -230,7 +231,11 @@
       "loadFailed": "无法读取模型设置，请确认本地运行时可用后刷新。",
       "conflict": "此服务已经存在，请刷新列表后再添加。",
       "validationFailed": "请检查服务地址、模型名称、API 协议和密钥后重试。",
-      "cancel": "取消"
+      "cancel": "取消",
+      "id": "提供商 ID",
+      "idPlaceholder": "例如 gateway",
+      "idHint": "以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。",
+      "idInvalid": "提供商 ID 必须以小写字母开头，只能包含字母、数字、点、下划线和连字符。"
     },
     "about": {
       "description": "Orchester 将本地 Rust 运行时与 Web 工作区、桌面外壳和命令行客户端结合在一起。"
@@ -330,7 +335,22 @@
       "catalog": "模型目录",
       "restore": "恢复已保存的目录",
       "discover": "获取可用模型",
+      "discovering": "正在获取模型…",
+      "discoverForProvider": "从{provider}获取模型",
+      "discoverSuccess": "已获取 {count} 个模型。",
+      "discoverEmpty": "此提供商未返回模型。",
+      "availableModels": "可用模型",
       "addModel": "添加模型",
+      "chooseModels": "选择模型",
+      "chooseModelsHint": "以下是模型提供商的可用模型，勾选的模型将加入模型列表。",
+      "searchModels": "搜索模型",
+      "selectAll": "全选",
+      "clearAll": "取消全选",
+      "updateList": "更新列表",
+      "noMatchingModels": "没有匹配搜索条件的模型。",
+      "editModel": "模型设置",
+      "emptyModels": "尚未添加模型，可获取可用模型或手动添加。",
+      "edit": "编辑模型",
       "required": "服务名称、地址和每个模型 ID 均不能为空。",
       "duplicate": "模型配置标识不能重复。",
       "inputsRequired": "每个模型至少选择一种输入类型。",

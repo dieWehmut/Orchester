@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-
-let nextDialogId = 0
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -26,8 +24,9 @@ const emit = defineEmits<{
 const dialog = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
 const openState = ref(props.open)
-const titleId = 'app-dialog-title-' + ++nextDialogId
-const descriptionId = 'app-dialog-description-' + nextDialogId
+const dialogId = useId()
+const titleId = `${dialogId}-title`
+const descriptionId = `${dialogId}-description`
 const dialogAttributes = computed<Record<string, string>>(() =>
   props.description ? { 'aria-describedby': descriptionId } : {},
 )

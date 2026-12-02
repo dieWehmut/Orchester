@@ -50,6 +50,10 @@
     "runtimeSnapshotMissing": "執行環境沒有回傳代理快照。",
     "showingLastKnown": "顯示最近已知狀態",
     "groupCountLabel": "個代理",
+    "disclosure": {
+      "showMore": "顯示更多（還有 {count} 個）",
+      "showLess": "收起"
+    },
     "groups": {
       "active": "執行中",
       "ready": "就緒",
@@ -107,10 +111,6 @@
       "current": "目前：{count}",
       "lastObserved": "上次觀察：{count}",
       "unavailable": "來源無法使用"
-    },
-    "disclosure": {
-      "showMore": "顯示更多（還有 {count} 個）",
-      "showLess": "收起"
     }
   },
   "routes": {
@@ -209,10 +209,11 @@
     "providers": {
       "description": "新增模型服務，選擇下一次對話使用的模型。",
       "add": "新增模型服務",
-      "name": "服務名稱",
+      "name": "顯示名稱",
       "namePlaceholder": "便於識別的名稱",
-      "endpoint": "服務位址",
-      "endpointPlaceholder": "https://example.com/v1",
+      "noModels": "尚未設定模型",
+      "endpoint": "API 位址",
+      "endpointPlaceholder": "https://gateway.example/v1",
       "protocol": "API 協定",
       "model": "模型名稱",
       "modelPlaceholder": "輸入服務支援的模型名稱",
@@ -230,7 +231,11 @@
       "loadFailed": "無法讀取模型設定，請確認本機執行階段可用後重新整理。",
       "conflict": "此服務已經存在，請重新整理清單後再新增。",
       "validationFailed": "請檢查服務位址、模型名稱、API 協定和金鑰後重試。",
-      "cancel": "取消"
+      "cancel": "取消",
+      "id": "提供商 ID",
+      "idPlaceholder": "例如 gateway",
+      "idHint": "以小寫字母開頭的識別碼，在請求中唯一識別該提供商，並用於衍生憑據名稱。",
+      "idInvalid": "提供商 ID 必須以小寫字母開頭，只能包含字母、數字、點、底線和連字號。"
     },
     "about": {
       "description": "Orchester 將本地 Rust 執行時與 Web 工作區、桌面外殼和命令列客戶端結合在一起。"
@@ -329,8 +334,23 @@
       "apiKey": "API 密钥",
       "catalog": "模型目录",
       "restore": "恢复已保存的目录",
-      "discover": "获取可用模型",
+      "discover": "取得可用模型",
+      "discovering": "正在获取模型…",
+      "discoverForProvider": "從{provider}取得模型",
+      "discoverSuccess": "已取得 {count} 個模型。",
+      "discoverEmpty": "此供應商未傳回模型。",
+      "availableModels": "可用模型",
       "addModel": "添加模型",
+      "chooseModels": "選擇模型",
+      "chooseModelsHint": "以下是模型供應商的可用模型，勾選的模型將加入模型列表。",
+      "searchModels": "搜尋模型",
+      "selectAll": "全選",
+      "clearAll": "取消全選",
+      "updateList": "更新列表",
+      "noMatchingModels": "沒有符合搜尋條件的模型。",
+      "editModel": "模型設定",
+      "emptyModels": "尚未新增模型，可取得可用模型或手動新增。",
+      "edit": "編輯模型",
       "required": "服务名称、地址和每个模型 ID 均不能为空。",
       "duplicate": "模型配置标识不能重复。",
       "inputsRequired": "每个模型至少选择一种输入类型。",

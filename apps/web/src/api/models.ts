@@ -14,8 +14,22 @@ export interface ModelCatalogOptions {
   signal?: AbortSignal
 }
 
+export interface DiscoveredProviderModel {
+  model: string
+  display_name?: string | null
+}
+
+export interface ProviderDiscoveryDto {
+  models: DiscoveredProviderModel[]
+}
+
+export interface ProviderDiscoveryRequest extends Omit<ProviderDetailsDto, 'models'> {
+  api_key?: string
+}
+
 export interface ModelsApi {
-  discoverProvider: (id: string) => Promise<{ models: Array<{ model: string; display_name?: string }> }>
+  discoverDraftProvider: (provider: ProviderDiscoveryRequest, options?: ModelCatalogOptions) => Promise<ProviderDiscoveryDto>
+  discoverProvider: (id: string, options?: ModelCatalogOptions) => Promise<ProviderDiscoveryDto>
   providerDetails: (id: string) => Promise<ProviderDetailsDto>
   updateProvider: (provider: ProviderUpdateDto) => Promise<ModelCatalogDto>
   deleteProvider: (id: string) => Promise<ModelCatalogDto>
@@ -47,8 +61,35 @@ export function createModelsApi(http: HttpClient): ModelsApi {
     return catalog
   }
 
+  function readDiscovery(raw: unknown): ProviderDiscoveryDto {
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      !Array.isArray((raw as { models?: unknown }).models) ||
+      !(raw as { models: unknown[] }).models.every(entry =>
+        entry &&
+        typeof entry === 'object' &&
+        typeof (entry as { model?: unknown }).model === 'string' &&
+        (
+          ((entry as { display_name?: unknown }).display_name === undefined || (entry as { display_name?: unknown }).display_name === null) ||
+          typeof (entry as { display_name?: unknown }).display_name === 'string'
+        ),
+      )
+    ) {
+      throw new ApiError('Invalid provider discovery response', {
+        code: 'runtime_error',
+        retryable: false,
+      })
+    }
+    return raw as ProviderDiscoveryDto
+  }
+
   return {
-    discoverProvider: id => http.post(`/models/providers/${encodeURIComponent(id)}/discover`, {}),
+    discoverDraftProvider: (provider, { signal } = {}) => http.post('/models/discover', provider, signal ? { signal } : {}).then(readDiscovery),
+    async discoverProvider(id, { signal } = {}) {
+      const path = `/models/providers/${encodeURIComponent(id)}/discover`
+      return readDiscovery(await http.post<unknown>(path, {}, signal ? { signal } : {}))
+    },
     async providerDetails(id) {
       const raw = await http.get<unknown>(`/models/providers/${encodeURIComponent(id)}`)
       if (!raw || typeof raw !== 'object') throw new ApiError('Invalid provider details', { code: 'runtime_error', retryable: false })

@@ -10,7 +10,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 
 import { normalizeApiError, type ApiError } from '../api/errors'
-import type { ModelsApi } from '../api/models'
+import type { ModelCatalogOptions, ModelsApi, ProviderDiscoveryRequest } from '../api/models'
 
 export type ModelCatalogStoreStatus =
   | 'idle'
@@ -63,9 +63,13 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     }
   }
 
-  async function discoverProvider(id: string) {
+  async function discoverProvider(id: string, options?: ModelCatalogOptions) {
     if (!api) throw new Error('Model API unavailable')
-    return api.discoverProvider(id)
+    return api.discoverProvider(id, options)
+  }
+  async function discoverDraftProvider(provider: ProviderDiscoveryRequest, options?: ModelCatalogOptions) {
+    if (!api) throw new Error('Model API unavailable')
+    return api.discoverDraftProvider(provider, options)
   }
   async function providerDetails(id: string) {
     if (!api) throw new Error("Model API unavailable")
@@ -164,6 +168,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     saveProvider,
     providerDetails,
     discoverProvider,
+    discoverDraftProvider,
     updateProvider,
     deleteProvider,
     reset,

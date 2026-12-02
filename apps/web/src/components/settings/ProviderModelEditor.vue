@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from '../../i18n'
 const { t } = useI18n()
-import { AppButton, AppInput, AppSwitch } from '@orchester/design'
-import { ChevronDown, ChevronRight, Trash2, Plus } from '@lucide/vue'
+import { AppButton, AppDialog, AppInput, AppSwitch } from '@orchester/design'
+import { Trash2, Plus } from '@lucide/vue'
 import type { ProviderEditorModelDto as ProviderEditorModel } from '@orchester/protokoll'
 const props = defineProps<{ model: ProviderEditorModel; index: number; disabled?: boolean }>()
-const emit = defineEmits<{ remove: [] }>()
-const container = ref<HTMLDetailsElement | null>(null)
-const expanded = ref(props.index === 0 || !props.model.model)
-onMounted(() => { if (!props.model.model) container.value?.querySelector<HTMLInputElement>('input')?.focus() })
+const emit = defineEmits<{
+  remove: []
+  close: []
+  cancel: []
+  'update:modelValue': [model: ProviderEditorModel]
+}>()
+const modelLabel = computed(() => props.model.display_name || props.model.model || t('settings.providerEditor.modelNumber', { index: String(props.index + 1) }))
+const dialogTitle = computed(() => `${t('settings.providerEditor.edit')}: ${modelLabel.value}`)
 function customize(): void { props.model.reasoning_levels = ['off', 'low', 'medium', 'high', 'max'].map(level => ({ level, api_value: level === 'off' ? null : level })) }
 function capacity(field: 'context_window' | 'max_output_tokens', event: Event): void {
   const input = event.target as HTMLInputElement
@@ -25,15 +29,14 @@ function reasoning(enabled: boolean): void {
     ? ['off', 'low', 'medium', 'high', 'max'].map(level => ({ level, api_value: level === 'off' ? null : level }))
     : []
 }
+function save(): void {
+  emit('update:modelValue', props.model)
+  emit('close')
+}
 </script>
 <template>
-  <details ref="container" class="model-editor" :open="expanded" @toggle="expanded = container?.open ?? false">
-    <summary>
-      <ChevronRight class="closed" :size="18" /><ChevronDown class="opened" :size="18" />
-      <span>{{ model.display_name || model.model || t('settings.providerEditor.modelNumber', { index: String(index + 1) }) }}</span>
-      <button type="button" :disabled="disabled" :aria-label="t('settings.providerEditor.removeModel', { index: String(index + 1) })" @click.prevent="emit('remove')"><Trash2 :size="18" /></button>
-    </summary>
-    <div class="model-editor__body">
+  <AppDialog :open="true" :title="dialogTitle" :close-label="t('management.close')" @close="emit('close')">
+    <form class="model-editor" @submit.prevent="save">
       <div class="model-editor__pair">
         <label>{{ t('settings.providerEditor.modelId') }}<AppInput v-model="model.model" required :disabled="disabled" :placeholder="t('settings.providerEditor.modelId')" /></label>
         <label>{{ t('settings.providerEditor.displayName') }}<AppInput :model-value="model.display_name ?? ''" @update:model-value="model.display_name = $event" :disabled="disabled" :placeholder="t('settings.providerEditor.displayName')" /></label>
@@ -54,21 +57,31 @@ function reasoning(enabled: boolean): void {
         </div>
         <AppButton type="button" variant="secondary" size="sm" :disabled="disabled" @click="model.reasoning_levels.push({ level: '', api_value: '' })"><Plus :size="16" />{{ t('settings.providerEditor.addLevel') }}</AppButton>
       </template>
-    </div>
-  </details>
+    </form>
+    <template #footer>
+      <div class="model-editor__footer">
+        <AppButton class="model-editor__remove" type="button" variant="danger" :disabled="disabled" @click="emit('remove')">
+          <Trash2 :size="17" />{{ t('settings.providerEditor.removeModel', { index: String(index + 1) }) }}
+        </AppButton>
+        <div class="model-editor__actions">
+          <AppButton type="button" variant="secondary" @click="emit('cancel')">{{ t('settings.providerEditor.cancel') }}</AppButton>
+          <AppButton type="button" :disabled="disabled" @click="save">{{ t('settings.providerEditor.save') }}</AppButton>
+        </div>
+      </div>
+    </template>
+  </AppDialog>
 </template>
 <style scoped>
-.model-editor { border: 1px solid var(--color-border-base); border-radius: 20px; padding: var(--space-3); }
-summary { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; list-style: none; min-height: 40px; }
-summary::-webkit-details-marker { display: none; } summary span { flex: 1; overflow-wrap: anywhere; }
-.opened, details[open] .closed { display: none; } details[open] .opened { display: block; }
-button { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--color-text-secondary); min-width: 36px; min-height: 36px; cursor: pointer; }
-.model-editor__body { display: grid; gap: var(--space-4); padding: var(--space-3) var(--space-1) var(--space-1); }
+:deep(.app-dialog) { inline-size: min(44rem, 100%); max-block-size: min(48rem, 100%); }
+.model-editor { display: grid; gap: var(--space-4); min-inline-size: 0; }
 .model-editor__pair, .model-editor__level-head { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3); }
 .model-editor__pair label { display: grid; gap: var(--space-2); min-width: 0; }
 .model-editor__level { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 36px; gap: var(--space-3); }
+.model-editor__level > button { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 36px; min-block-size: var(--control-height-md); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.model-editor__level > button:hover:not(:disabled) { background: var(--color-bg-element); }
+.model-editor__level > button:disabled { cursor: not-allowed; opacity: .55; }
 .model-editor__level-head { color: var(--color-text-secondary); padding-right: calc(var(--space-1) * 11.5); }
-fieldset { display: flex; gap: var(--space-5); border: 0; padding: 0; margin: 0; } legend { margin-bottom: var(--space-3); color: var(--color-text-secondary); } fieldset label { display: inline-flex; align-items: center; gap: var(--space-2); }
+fieldset { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); border: 0; padding: 0; margin: 0; } legend { margin-bottom: var(--space-3); color: var(--color-text-secondary); } fieldset label { display: inline-flex; align-items: center; gap: var(--space-2); }
 .model-editor__toggle { display: flex; align-items: center; justify-content: space-between; }
 .model-editor__reasoning { display: flex; flex-direction: row-reverse; justify-content: space-between; width: 100%; }
 .model-editor__capacity { display: block; min-height: var(--control-height-md); padding: 0 var(--space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-sm); background: var(--color-bg-input); color: var(--color-text-primary); font: inherit; line-height: var(--leading-normal); }
@@ -77,5 +90,16 @@ fieldset { display: flex; gap: var(--space-5); border: 0; padding: 0; margin: 0;
 .model-editor__capacity:focus-visible { border-color: var(--color-accent); }
 .model-editor__capacity:disabled { cursor: not-allowed; opacity: .55; }
 .model-editor__pair input { min-width: 0; width: 100%; box-sizing: border-box; }
-@media(max-width: 540px) { .model-editor__pair { grid-template-columns: minmax(0,1fr); } }
+.model-editor__footer { display: flex; align-items: center; gap: var(--space-3); inline-size: 100%; }
+.model-editor__remove { margin-inline-end: auto; }
+.model-editor__actions { display: flex; align-items: center; gap: var(--space-3); }
+@media(max-width: 540px) {
+  :deep(.app-dialog__backdrop) { padding: 0; }
+  :deep(.app-dialog) { min-block-size: 100%; max-block-size: 100%; inline-size: 100%; border: 0; border-radius: 0; }
+  .model-editor__pair { grid-template-columns: minmax(0,1fr); }
+  .model-editor__level-head { display: none; }
+  .model-editor__footer { align-items: stretch; flex-direction: column; }
+  .model-editor__remove { margin-inline-end: 0; }
+  .model-editor__actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 </style>
