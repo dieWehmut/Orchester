@@ -107,6 +107,10 @@
       "current": "Current: {count}",
       "lastObserved": "Last observed: {count}",
       "unavailable": "Unavailable"
+    },
+    "disclosure": {
+      "showMore": "Show more ({count})",
+      "showLess": "Show less"
     }
   },
   "routes": {

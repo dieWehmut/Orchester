@@ -107,6 +107,10 @@
       "current": "当前：{count}",
       "lastObserved": "上次观察：{count}",
       "unavailable": "来源不可用"
+    },
+    "disclosure": {
+      "showMore": "显示更多（还有 {count} 个）",
+      "showLess": "收起"
     }
   },
   "routes": {

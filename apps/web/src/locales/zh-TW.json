@@ -107,6 +107,10 @@
       "current": "目前：{count}",
       "lastObserved": "上次觀察：{count}",
       "unavailable": "來源無法使用"
+    },
+    "disclosure": {
+      "showMore": "顯示更多（還有 {count} 個）",
+      "showLess": "收起"
     }
   },
   "routes": {
