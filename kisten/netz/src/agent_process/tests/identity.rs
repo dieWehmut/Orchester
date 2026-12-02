@@ -334,6 +334,21 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
     check("MainThread", node, &[launcher, "--version"], None);
     check("MainThread", node, &[launcher, "-e", "0"], None);
     check("MainThread", node, &[launcher, "--eval=0"], None);
+    check("MainThread", node, &[launcher, "-p", "0"], None);
+    check("MainThread", node, &[launcher, "--print=0"], None);
+    check("MainThread", node, &[launcher, "-pe", "0"], None);
+    check(
+        "MainThread",
+        node,
+        &[launcher, "--no-warnings", "-e", "0"],
+        None,
+    );
+    check(
+        "MainThread",
+        node,
+        &[launcher, "--require=node:path", "-p", "0"],
+        None,
+    );
     check(
         "MainThread",
         node,
@@ -375,9 +390,14 @@ fn official_gemini_launcher_alias_requires_runtime_and_bundle_target() {
         {"pid": 3, "name": "MainThread", "exe": node, "args": [legacy_launcher, "--acp"]},
         {"pid": 4, "name": "MainThread", "exe": node, "args": [dangling_launcher, "--acp"]},
         {"pid": 5, "name": "MainThread", "exe": node, "args": [launcher, "-e", "0"]},
-        {"pid": 6, "name": "MainThread", "exe": node, "args": [bare, "--acp"]},
-        {"pid": 7, "name": "MainThread", "exe": node, "args": [untrusted, "--acp"]},
-        {"pid": 8, "name": "MainThread", "exe": node, "args": ["node", docs, "--prompt", launcher]}
+        {"pid": 6, "name": "MainThread", "exe": node, "args": [launcher, "-p", "0"]},
+        {"pid": 7, "name": "MainThread", "exe": node, "args": [launcher, "--print=0"]},
+        {"pid": 8, "name": "MainThread", "exe": node, "args": [launcher, "-pe", "0"]},
+        {"pid": 9, "name": "MainThread", "exe": node, "args": [launcher, "--no-warnings", "-e", "0"]},
+        {"pid": 10, "name": "MainThread", "exe": node, "args": [launcher, "--require=node:path", "-p", "0"]},
+        {"pid": 11, "name": "MainThread", "exe": node, "args": [bare, "--acp"]},
+        {"pid": 12, "name": "MainThread", "exe": node, "args": [untrusted, "--acp"]},
+        {"pid": 13, "name": "MainThread", "exe": node, "args": ["node", docs, "--prompt", launcher]}
     ]);
     let result = wsl_fixture(&rows);
     assert!(result.complete);

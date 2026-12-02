@@ -33,6 +33,11 @@ def basename(value):
 def suffix(value, expected):
     return value == expected or value.endswith("/" + expected)
 
+def runtime_inline_evaluator(args):
+    # Runtime flags may precede an inline evaluator after argv[0] is forged.
+    return any(arg.split("=", 1)[0] in ("-e", "--eval", "-p", "--print", "-c", "-pe")
+               for arg in args[1:])
+
 def runtime_launcher_provider(entry, executable):
     entry_path = path(entry)
     for expected, rule in rules["runtime_launchers"].items():
@@ -76,8 +81,7 @@ def entry_index(args):
     return None
 
 def entry_index_with_launcher(args, executable):
-    forged_inline_runtime = len(args) > 1 and args[1].split("=", 1)[0] in ("-e", "--eval")
-    if args and not forged_inline_runtime:
+    if args and not runtime_inline_evaluator(args):
         provider = runtime_launcher_provider(args[0], executable)
         if provider:
             return 0, provider

@@ -79,6 +79,18 @@ fn suffix(value: &str, suffix: &str) -> bool {
     value == suffix || value.ends_with(&format!("/{suffix}"))
 }
 
+fn runtime_inline_evaluator(args: &[String]) -> bool {
+    // A forged argv[0] can name an existing launcher alias while the Node/Bun
+    // runtime evaluates inline code. Runtime flags may precede the evaluator,
+    // so inspect the complete bounded argv rather than only args[1].
+    args.iter().skip(1).any(|arg| {
+        matches!(
+            arg.split('=').next(),
+            Some("-e" | "--eval" | "-p" | "--print" | "-c" | "-pe")
+        )
+    })
+}
+
 fn runtime_launcher_provider(entry: &str, executable: &str) -> Option<&'static str> {
     let entry_path = path(entry);
     let (_, launcher) = rules().runtime_launchers.iter().find(|(expected, rule)| {
@@ -134,12 +146,9 @@ fn entry_index_with_launcher(
     args: &[String],
     executable: &str,
 ) -> Option<(usize, Option<&'static str>)> {
-    // `exec -a <launcher> node -e ...` can forge argv[0]. A real launcher
-    // receives Gemini arguments after argv[0], not Node's inline evaluator.
-    let forged_inline_runtime = args
-        .get(1)
-        .is_some_and(|arg| matches!(arg.split('=').next(), Some("-e" | "--eval")));
-    if !forged_inline_runtime {
+    // `exec -a <launcher> node -e ...` can forge argv[0]. Reject all inline
+    // evaluator forms before trusting an alias, including runtime flag prefixes.
+    if !runtime_inline_evaluator(args) {
         if let Some(provider) = args
             .first()
             .and_then(|entry| runtime_launcher_provider(entry, executable))
