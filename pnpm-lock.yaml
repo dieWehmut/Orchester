@@ -26,22 +26,22 @@ importers:
   apps/cli:
     optionalDependencies:
       '@orchester/cli-darwin-arm64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
       '@orchester/cli-darwin-x64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
       '@orchester/cli-linux-arm64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
       '@orchester/cli-linux-x64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
       '@orchester/cli-win32-arm64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
       '@orchester/cli-win32-x64':
-        specifier: 0.1.2
+        specifier: ^0.1.2
         version: 0.1.2
 
   apps/desktop:
