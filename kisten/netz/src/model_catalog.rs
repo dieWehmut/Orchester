@@ -7,8 +7,8 @@ use cookie::Cookie;
 use orchester_anwendung::{SelfAgentHost, SelfAgentHostError};
 use orchester_laufzeit::harness::config::ConfigError;
 use orchester_laufzeit::harness::service::{
-    ProviderDraft, ProviderEditError, SelfAgentActiveModel, SelfAgentModelCatalog,
-    SelfAgentModelChoice, SelfAgentProviderState,
+    ModelDiscoveryError, ProviderDraft, ProviderEditError, SelfAgentActiveModel,
+    SelfAgentModelCatalog, SelfAgentModelChoice, SelfAgentProviderState,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,60 @@ impl ModelProviderRequestDto {
                 let key = key.expose_secret();
                 !key.trim().is_empty() && key.len() <= 4096 && !key.chars().any(char::is_control)
             })
+    }
+}
+
+/// Provider values held by the add-provider form before it is saved.
+///
+/// The temporary key is accepted only inside a secrecy wrapper. It is consumed
+/// for one discovery request and never enters a draft, configuration, response,
+/// or error value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftProviderDiscoveryRequestDto {
+    provider: String,
+    #[serde(default)]
+    name: String,
+    base_url: String,
+    wire_api: String,
+    #[serde(default)]
+    api_key: Option<SecretString>,
+}
+
+impl DraftProviderDiscoveryRequestDto {
+    fn valid(&self) -> bool {
+        let provider = self.provider.trim();
+        !provider.is_empty()
+            && provider.len() <= 120
+            && provider
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && [&self.name, &self.base_url]
+                .iter()
+                .all(|value| value.len() <= 256 && !value.chars().any(char::is_control))
+            && !self.base_url.trim().is_empty()
+            && matches!(self.wire_api.as_str(), "responses" | "anthropic")
+            && self.api_key.as_ref().map_or(true, |key| {
+                let key = key.expose_secret();
+                key.len() <= 4096 && !key.chars().any(char::is_control)
+            })
+    }
+
+    fn into_discovery_parts(self) -> (ProviderDraft, Option<SecretString>) {
+        let api_key = self
+            .api_key
+            .filter(|key| !key.expose_secret().trim().is_empty());
+        (
+            ProviderDraft {
+                provider: self.provider.trim().to_owned(),
+                name: self.name.trim().to_owned(),
+                base_url: self.base_url.trim().to_owned(),
+                wire_api: self.wire_api.trim().to_owned(),
+                model: String::new(),
+                activate: false,
+            },
+            api_key,
+        )
     }
 }
 
@@ -671,6 +725,42 @@ pub(crate) async fn provider_discover_handler(
         .discover_provider_models(&provider, tokio_util::sync::CancellationToken::new())
         .await
         .map_err(|_| api_error_response(ApiErrorCode::Unavailable, request_id))?;
+    Ok((
+        no_store_headers(),
+        Json(serde_json::json!({"models":models})),
+    ))
+}
+
+pub(crate) async fn draft_provider_discover_handler(
+    State(context): State<ServerContext>,
+    headers: HeaderMap,
+    request: Result<Json<DraftProviderDiscoveryRequestDto>, JsonRejection>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiErrorResponse> {
+    let request_id = request_id_from_headers(&headers);
+    require_provider_setup_session(&context, &headers)
+        .map_err(|code| api_error_response(code, request_id))?;
+    let Json(request) =
+        request.map_err(|_| api_error_response(ApiErrorCode::BadRequest, request_id))?;
+    if !request.valid() {
+        return Err(api_error_response(
+            ApiErrorCode::ValidationFailed,
+            request_id,
+        ));
+    }
+    let paths = context
+        .paths()
+        .ok_or_else(|| api_error_response(ApiErrorCode::Unavailable, request_id))?;
+    let (draft, api_key) = request.into_discovery_parts();
+    let host = SelfAgentHost::for_paths(paths);
+    let models = host
+        .discover_draft_provider_models(&draft, api_key, tokio_util::sync::CancellationToken::new())
+        .await
+        .map_err(|error| match error {
+            SelfAgentHostError::Discovery(ModelDiscoveryError::InvalidDraft) => {
+                api_error_response(ApiErrorCode::ValidationFailed, request_id)
+            }
+            _ => api_error_response(ApiErrorCode::Unavailable, request_id),
+        })?;
     Ok((
         no_store_headers(),
         Json(serde_json::json!({"models":models})),

@@ -51,7 +51,10 @@ pub use model_catalog::{
     SelfAgentModelCatalogError, SelfAgentModelChoice, SelfAgentModelSession,
     SelfAgentProviderChoice, SelfAgentProviderState,
 };
-pub use model_discovery::{discover_provider_models, DiscoveredProviderModel, ModelDiscoveryError};
+pub use model_discovery::{
+    discover_draft_provider_models, discover_provider_models, DiscoveredProviderModel,
+    ModelDiscoveryError,
+};
 pub use permissions::{
     load_self_agent_permissions, SelfAgentApprovalStatus, SelfAgentAuditStatus,
     SelfAgentPermissionGovernance, SelfAgentPermissionRule, SelfAgentPermissionSnapshot,
