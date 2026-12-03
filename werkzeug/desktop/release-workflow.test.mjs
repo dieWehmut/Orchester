@@ -75,7 +75,11 @@ test('desktop release workflow publishes immutable assets with limited permissio
   assert.equal(/contents: write/.test(stage), false);
   assert.match(stage, /sha256sum|stage-release\.mjs/);
 
+  const tag = job(workflow, 'tag', 'release');
+  assert.match(tag, /if: \$\{\{ inputs\.publish \}\}/);
+
   const release = job(workflow, 'release', 'verify');
+  assert.match(release, /if: \$\{\{ inputs\.publish \}\}/);
   assert.match(release, /permissions:\n      contents: write/);
   assert.match(release, /gh release create "\$TAG"/);
   assert.match(release, /--verify-tag/);
@@ -84,6 +88,7 @@ test('desktop release workflow publishes immutable assets with limited permissio
   assert.match(release, /git log --pretty=format:'- %s \(%h\)'/);
 
   const verify = job(workflow, 'verify');
+  assert.match(verify, /if: \$\{\{ inputs\.publish \}\}/);
   assert.match(verify, /isDraft/);
   assert.match(verify, /_x64-setup\.exe/);
   assert.match(verify, /_arm64-setup\.exe/);

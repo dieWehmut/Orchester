@@ -8,6 +8,11 @@ on:
         required: true
         default: "0.1.9"
         type: string
+      publish:
+        description: Create the immutable GitHub Release after successful builds
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -228,6 +233,7 @@ jobs:
           retention-days: 30
 
   tag:
+    if: ${{ inputs.publish }}
     name: Tag desktop-v${{ inputs.version }}
     needs: stage
     runs-on: ubuntu-24.04
@@ -260,6 +266,7 @@ jobs:
           git push origin "refs/tags/$TAG"
 
   release:
+    if: ${{ inputs.publish }}
     name: Create GitHub Release
     needs: [stage, tag]
     runs-on: ubuntu-24.04
@@ -323,6 +330,7 @@ jobs:
           fi
 
   verify:
+    if: ${{ inputs.publish }}
     name: Verify published release
     needs: release
     runs-on: windows-2025
