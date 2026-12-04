@@ -253,3 +253,117 @@ describe('ModelContextControl picker', () => {
     vi.unstubAllGlobals()
   })
 })
+
+describe('ModelContextControl duplicate models', () => {
+  const baseProfile = MODEL_CATALOG_FIXTURE.profiles[0]!
+
+  it('shows one row when a profile repeats the selected provider model', async () => {
+    const duplicate = {
+      ...baseProfile,
+      profile: 'gpt-5.6',
+      reasoning_effort: null,
+      plan_reasoning_effort: null,
+      service_tier: null,
+    }
+    const wrapper = mountPicker({
+      ...MODEL_CATALOG_FIXTURE,
+      active: {
+        state: 'configured',
+        choice: { ...duplicate, profile: null },
+      },
+      profiles: [duplicate],
+    })
+    await openSection(wrapper)
+    expect(wrapper.find('[data-model-choice="provider:openai"]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-choice="profile:gpt-5.6"]').exists()).toBe(false)
+    expect(wrapper.findAll('[role="group"][aria-label="OpenAI"] [data-model-choice]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('keeps the selected profile instead of its duplicate provider row', async () => {
+    const selected = {
+      ...baseProfile,
+      profile: 'gpt-5.6',
+      reasoning_effort: 'high',
+    }
+    const wrapper = mountPicker({
+      ...MODEL_CATALOG_FIXTURE,
+      active: { state: 'configured', choice: selected },
+      profiles: [selected],
+    })
+    await openSection(wrapper)
+    expect(wrapper.find('[data-model-choice="provider:openai"]').exists()).toBe(false)
+    const row = choice(wrapper, 'profile:gpt-5.6')
+    expect(row.attributes('aria-checked')).toBe('true')
+    await row.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([[{ profile: 'gpt-5.6', effort: 'high' }]])
+    wrapper.unmount()
+  })
+
+  it('keeps the same model under different providers', async () => {
+    const local = {
+      ...baseProfile,
+      profile: 'local',
+      provider: 'local',
+      provider_name: 'Local provider',
+      model: 'reference-model',
+      reasoning_effort: null,
+      plan_reasoning_effort: null,
+      service_tier: null,
+    }
+    const standard = {
+      ...local,
+      profile: 'standard',
+      provider: 'reference',
+      provider_name: 'Reference provider',
+    }
+    const wrapper = mountPicker({
+      schema_version: 1,
+      active: {
+        state: 'configured',
+        choice: {
+          ...standard,
+          profile: null,
+          provider: 'reference',
+          provider_name: 'Reference provider',
+        },
+      },
+      selected_provider: null,
+      providers: [
+        { id: 'local', name: 'Local provider', active: false, state: 'selectable', model: 'reference-model', wire_api: 'responses', field: null, reason: null },
+        { id: 'reference', name: 'Reference provider', active: true, state: 'selectable', model: 'reference-model', wire_api: 'responses', field: null, reason: null },
+      ],
+      profiles: [local, standard],
+    })
+    await openSection(wrapper)
+    expect(wrapper.find('[data-model-choice="provider:local"]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-choice="provider:reference"]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-choice="profile:local"]').exists()).toBe(false)
+    expect(wrapper.find('[data-model-choice="profile:standard"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-model-choice]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('keeps a profile whose reasoning configuration differs from the provider row', async () => {
+    const profile = {
+      ...baseProfile,
+      profile: 'gpt-5.6',
+      reasoning_effort: 'medium',
+      plan_reasoning_effort: null,
+      service_tier: null,
+    }
+    const wrapper = mountPicker({
+      ...MODEL_CATALOG_FIXTURE,
+      active: {
+        state: 'configured',
+        choice: { ...profile, profile: null, reasoning_effort: 'high' },
+      },
+      profiles: [profile],
+    })
+    await openSection(wrapper)
+    expect(wrapper.find('[data-model-choice="provider:openai"]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-choice="profile:gpt-5.6"]').exists()).toBe(true)
+    expect(wrapper.findAll('[role="group"][aria-label="OpenAI"] [data-model-choice]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+})
