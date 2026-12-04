@@ -105,6 +105,7 @@ function onBackdropMousedown(event: MouseEvent) {
 function onDialogKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     setOpen(false)
     return
   }
@@ -112,6 +113,7 @@ function onDialogKeydown(event: KeyboardEvent) {
   if (event.key !== 'Tab') {
     return
   }
+  event.stopPropagation()
 
   const elements = focusableElements()
   if (elements.length === 0) {

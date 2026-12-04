@@ -10,6 +10,7 @@ import ProviderModelEditor from './ProviderModelEditor.vue'
 
 type DiscoveryStatus = 'loading' | 'success' | 'empty' | 'error'
 const providerIdPattern = /^[a-z][a-zA-Z0-9._-]*$/
+const props = withDefaults(defineProps<{ loadOnMount?: boolean }>(), { loadOnMount: true })
 const { t } = useI18n()
 const { models } = useAppStores()
 const editing = ref(false)
@@ -48,7 +49,7 @@ const filteredDiscoveryModels = computed(() => {
 })
 const allFilteredSelected = computed(() => filteredDiscoveryModels.value.length > 0 && filteredDiscoveryModels.value.every(model => discoverySelection.value.has(model.model)))
 
-onMounted(async () => { await models.load() })
+onMounted(async () => { if (props.loadOnMount) await models.load() })
 onBeforeUnmount(() => { editorSession += 1; discoveryController?.abort() })
 
 function closeDiscovery(): void {

@@ -1,6 +1,7 @@
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
 
 import AppDialog from '../src/components/AppDialog.vue'
 
@@ -78,3 +79,25 @@ describe('AppDialog', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
 })
+
+  it('keeps an outer dialog open when Escape closes a nested dialog', async () => {
+    const Nested = defineComponent({
+      setup() {
+        return () => h(
+          AppDialog,
+          { open: true, title: 'Outer' },
+          { default: () => h(AppDialog, { open: true, title: 'Inner' }) },
+        )
+      },
+    })
+    const wrapper = mount(Nested, { attachTo: document.body })
+    await nextTick()
+
+    const dialogs = wrapper.findAll('[role="dialog"]')
+    expect(dialogs).toHaveLength(2)
+    await dialogs[1]!.trigger('keydown', { key: 'Escape' })
+    await nextTick()
+
+    expect(wrapper.findAll('[role="dialog"]')).toHaveLength(1)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Outer')
+  })

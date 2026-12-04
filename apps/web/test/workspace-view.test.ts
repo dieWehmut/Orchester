@@ -43,20 +43,34 @@ const detail: SessionDetailDto = {
 }
 
 describe('WorkspaceView', () => {
-  it('takes model setup from the composer to provider settings', async () => {
-    const stores = createAppStores({ agentStatusStreamFactory: null })
-    stores.models.catalog = { schema_version: 1, active: { state: 'not_configured' }, selected_provider: null, providers: [], profiles: [] }
+  it('opens model setup from the composer in a dialog without navigating', async () => {
+    const get = vi.fn(async (path: string) => path === '/models' ? MODEL_CATALOG_FIXTURE : {})
+    const stores = createAppStores({ http: { get } as unknown as HttpClient, agentStatusStreamFactory: null })
+    stores.models.catalog = MODEL_CATALOG_FIXTURE
     stores.models.status = 'ready'
     const router = createAppRouter('memory')
     await router.push({ name: 'workspace' })
     await router.isReady()
     const push = vi.spyOn(router, 'push')
-    const wrapper = mount(WorkspaceView, { global: { plugins: [stores, router] } })
-    await wrapper.get('[data-model-context-unavailable]').trigger('click')
-    expect(push).toHaveBeenCalledWith({ name: 'settings', query: { section: 'providers' } })
-    await push.mock.results[0]!.value
-    expect(router.currentRoute.value.name).toBe('settings')
-    expect(router.currentRoute.value.query.section).toBe('providers')
+    const wrapper = mount(WorkspaceView, { attachTo: document.body, global: { plugins: [stores, router] } })
+    await wrapper.get('[data-model-picker] [aria-haspopup="menu"]').trigger('click')
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-model-section="models"]')!.click()
+    await nextTick()
+    const settings = [...document.querySelectorAll<HTMLButtonElement>('[data-model-submenu] button')]
+      .find(button => button.textContent === 'Model settings')!
+    settings.click()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('workspace')
+    expect(push).not.toHaveBeenCalled()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')
+    expect(dialog?.getAttribute('role')).toBe('dialog')
+    expect(dialog?.getAttribute('aria-modal')).toBe('true')
+    expect(dialog?.querySelector('[data-provider-settings]')).not.toBeNull()
+    dialog?.querySelector<HTMLButtonElement>('[data-dialog-close]')?.click()
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(wrapper.get('[data-model-picker] > button').element)
     wrapper.unmount()
   })
 

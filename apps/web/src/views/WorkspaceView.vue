@@ -24,6 +24,7 @@ import WorkspaceSidebar from '../components/layout/WorkspaceSidebar.vue'
 import ThreadBar from '../components/layout/ThreadBar.vue'
 import SessionTranscript from '../components/sessions/SessionTranscript.vue'
 import RunPanel from '../components/run/RunPanel.vue'
+import ProviderSettings from '../components/settings/ProviderSettings.vue'
 import { useI18n } from '../i18n'
 import { usePetVisibility } from '../features/pet'
 import { useAppStores } from '../stores/app'
@@ -416,6 +417,34 @@ function handleApprovalDecision(decision: {
   void approvals.decide(activeRunId, decision)
 }
 
+const modelSettingsOpen = ref(false)
+let modelSettingsTrigger: HTMLElement | null = null
+let modelSettingsAnchor: HTMLElement | null = null
+
+function openModelSettings(): void {
+  const active = document.activeElement
+  modelSettingsTrigger = active instanceof HTMLElement ? active : null
+  modelSettingsAnchor = active instanceof HTMLElement
+    ? active.closest<HTMLElement>('[data-model-context]')
+    : null
+  modelSettingsOpen.value = true
+}
+
+function closeModelSettings(): void {
+  modelSettingsOpen.value = false
+  const trigger = modelSettingsTrigger
+  const anchor = modelSettingsAnchor
+  modelSettingsTrigger = null
+  modelSettingsAnchor = null
+  void nextTick(() => {
+    if (trigger?.isConnected) {
+      trigger.focus()
+      return
+    }
+    anchor?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus()
+  })
+}
+
 function handleOpenSettings(): void {
   void appRouter?.push({ name: 'settings' })
 }
@@ -635,7 +664,7 @@ if (desktopWindowController?.enabled) {
       @queue-edit="editQueued"
       @queue-resume="queue.resume()"
       @select-model="models.select($event)"
-      @configure-model="appRouter?.push({ name: 'settings', query: { section: 'providers' } })"
+      @configure-model="openModelSettings"
       @retry-models="models.load()"
     />
     <SessionTranscript v-else :status="detailStatus" :session="selected" :error="detailError" @edit="editMessage" />
@@ -674,6 +703,17 @@ if (desktopWindowController?.enabled) {
       </InspectorDock>
     </template>
   </AppShell>
+  <AppDialog
+    v-if="modelSettingsOpen"
+    :open="modelSettingsOpen"
+    class="workspace-view__model-settings"
+    :title="t('run.modelSettings')"
+    :description="t('settings.providers.description')"
+    :close-label="t('management.close')"
+    @close="closeModelSettings"
+  >
+    <ProviderSettings data-workspace-model-settings :load-on-mount="false" />
+  </AppDialog>
   <AppDialog
     :open="windowCloseConfirmOpen"
     data-window-close-confirm
@@ -715,6 +755,10 @@ if (desktopWindowController?.enabled) {
 
 .workspace-view > :deep(.tab-strip) {
   flex-shrink: 0;
+}
+
+.workspace-view__model-settings :deep(.app-dialog) {
+  inline-size: min(52rem, 100%);
 }
 
 .workspace-view__panel-note {
