@@ -1,0 +1,32 @@
+[
+  {
+    "name": "composer.db",
+    "bytes": 24576,
+    "sha256": "8906348454ab3647151be0f6e11f7bd2a966e0c778bc15d03efb6b0ea1c5b9dd",
+    "quickCheck": "ok"
+  },
+  {
+    "name": "conversation-history.db",
+    "bytes": 36864,
+    "sha256": "49720336dd2b3617570525f0c8992bd74766f68f1d14f1110f97f94dea3a0e43",
+    "quickCheck": "ok"
+  },
+  {
+    "name": "library-preferences.db",
+    "bytes": 12288,
+    "sha256": "b530d61bd689654561f9938a8f4e6ed3e22771abf1755c39b7b86e6cdc39516a",
+    "quickCheck": "ok"
+  },
+  {
+    "name": "runs.db",
+    "bytes": 303104,
+    "sha256": "cb894206ba6c3aca0825773da2496b36b0e7f4abca291f00d65853fdc5a938ff",
+    "quickCheck": "ok"
+  },
+  {
+    "name": "schedules.db",
+    "bytes": 28672,
+    "sha256": "9e84f371961c8cdf7848e490777c68be286886d14eb9ff605a24cfe6d9a07248",
+    "quickCheck": "ok"
+  }
+]

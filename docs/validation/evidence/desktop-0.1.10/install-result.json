@@ -1,0 +1,14 @@
+{
+  "status": "pass",
+  "installer": "C:\\Users\\han\\Downloads\\Orchester_0.1.10_x64-setup.exe",
+  "installerSha256": "1455c03408fdbcf077e613e7e4cb26cf2540ead9384f32e27c4894be60df0945",
+  "installedExecutable": "C:\\Users\\han\\AppData\\Local\\Orchester\\orchester-desktop.exe",
+  "installedExecutableSha256": "6cf4d8e07c8432b7ff4aacd08615281a77ef8ac303c8dd339a543441a5117ed6",
+  "installedLength": 38233088,
+  "fileVersion": "0.1.10",
+  "productVersion": "0.1.10",
+  "registryVersion": "0.1.10",
+  "evidenceDirectory": "C:\\Users\\han\\AppData\\Local\\Orchester-installer-logs\\0.1.10-20261205-093126",
+  "backupDirectory": "C:\\Users\\han\\AppData\\Local\\Orchester-backups\\pre-0.1.10-20261205-093126",
+  "stateFilesUnchanged": true
+}

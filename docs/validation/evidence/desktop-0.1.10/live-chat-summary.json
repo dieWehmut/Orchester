@@ -1,0 +1,14 @@
+{
+  "status": "ok",
+  "prompt": "只回复 OK",
+  "responseContainsOk": true,
+  "transportFailed": false,
+  "stable": true,
+  "transcriptTail": "只回复 OK\nCodex · 服务运行\n运行已完成\n\n只回复 OK\n\n09:38\n\nOK\n\n询问\ndeepseek-v4.1-flash\nMax",
+  "errors": {
+    "console": [],
+    "page": [],
+    "requestFailed": [],
+    "http4xx5xx": []
+  }
+}
