@@ -1,5 +1,6 @@
 // Dedicated LAN entry point for the four authenticated mobile services.
 // No desktop administration, pairing management, provider or model ports.
+import { servePanel,consumePairing } from './pairing.mjs';
 import { createServer, request } from 'node:http';
 import { networkInterfaces, hostname } from 'node:os';
 import { isIPv4 } from 'node:net';
@@ -27,11 +28,11 @@ export function networks(requested) {
     if (/^vEthernet|VirtualBox|VMware/i.test(name)) continue;
     for (const n of list) {
       if (n.internal || !local(n.address) || (requested.length && !requested.includes(n.address))) continue;
-      result.push({address:n.address,mask:n.netmask});
+      result.push({address:n.address,mask:n.netmask,wifi:/wlan|wi[ -]?fi|wireless|无线/i.test(name)});
     }
   }
   if(!result.length) throw Error('Connect to a trusted private LAN first.');
-  return result;
+  return result.sort((a,b)=>Number(b.wifi)-Number(a.wifi));
 }
 export function allowed(address,links) {
   if (address==='127.0.0.1') return true;
@@ -73,27 +74,120 @@ function refresh(app) {
   });
   req.on('timeout',()=>req.destroy()).on('error',()=>online.delete(app)).end();
 }
-export function accept(req,app,links,upgrade) {
+function guard(req,app,links) {
   const spec=routes[app];
   const {remoteAddress,localAddress}=req.socket;
   if (!allowed(remoteAddress,links)) return 403;
   if (!links.some(n=>n.address===localAddress) && localAddress!=='127.0.0.1') return 403;
   if (req.headers.host!==localAddress+':'+spec.port) return 403;
   if(req.headers.origin && !['https://localhost','capacitor://localhost','http://localhost'].includes(req.headers.origin))return 403;
+  return 0;
+}
+export function accept(req,app,links,upgrade) {
+  const spec=routes[app];
+  const denied=guard(req,app,links);
+  if(denied)return denied;
   if(!['GET','POST','DELETE'].includes(req.method) || !req.url.startsWith(spec.prefix) ||
     req.url.includes('\\') || req.url.includes('#') || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(req.url.split('?')[0])) return 404;
   if(upgrade && (app!=='Orchester' || req.method!=='GET' || req.headers.upgrade?.toLowerCase()!=='websocket' ||
      !/^\/remote\/v1\/terminals\/[a-zA-Z0-9_-]+\/ws(?:\?|$)/.test(req.url))) return 403;
-  if (req.url.split('?')[0]===spec.prefix+'pair' && !permitted(app+':'+remoteAddress,8)) return 429;
+  if (req.url.split('?')[0]===spec.prefix+'pair' && !permitted(app+':'+req.socket.remoteAddress,8)) return 429;
   return 0;
 }
-function forward(req,session,app,links,head) {
+// Public connection status page on GET/HEAD / only. Same peer, bind address,
+// Host and Origin checks as the API; every other path keeps the old rules.
+export function status(req,app,links) {
+  const url=req.url;
+  if(!['GET','HEAD'].includes(req.method) || typeof url!=='string' || (url!=='/' && !url.startsWith('/?')))return 404;
+  return guard(req,app,links);
+}
+// Only fixed app names, validated IPv4 literals and fixed ports are
+// interpolated, so no request-controlled text reaches the markup. The page
+// never shows pairing codes, tokens, hostnames, paths or internal ports.
+export function statusPage(app,address,up,loopback) {
+  const url='http://'+address+':'+routes[app].port;
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${app} · 连接状态</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;display:flex;justify-content:center;background:#f4f5f7;color:#1f2328;font:16px/1.7 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
+main{width:100%;max-width:34rem}
+section{background:#fff;border:1px solid #e4e7eb;border-radius:16px;padding:18px 20px;margin-bottom:12px}
+h1{margin:0;font-size:1.3rem}
+h2{margin:0 0 8px;font-size:.9rem;font-weight:600;color:#57606a}
+p{margin:6px 0}
+ol{margin:6px 0;padding-left:1.4em}
+li{margin:4px 0}
+.muted{color:#57606a;font-size:.92rem}
+.state{display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:600}
+.dot{width:10px;height:10px;border-radius:50%;background:${up?'#1a7f37':'#d4a72c'}}
+code{display:block;padding:10px 12px;border-radius:10px;background:#f0f2f5;word-break:break-all;font-size:.95rem}
+.btn{display:block;margin-top:10px;padding:12px 16px;border-radius:12px;background:#2563eb;color:#fff;font-weight:600;text-align:center;text-decoration:none}
+.pair{display:inline-block;margin-top:8px;color:#2563eb}
+@media (prefers-color-scheme:dark){body{background:#0f1114;color:#e6e8eb}section{background:#191d22;border-color:#2b3138}h2,.muted{color:#9aa4b0}code{background:#22272e}.btn{background:#3b82f6}.pair{color:#7fb0ff}}
+</style>
+</head>
+<body>
+<main>
+<section>
+<h1>${app}</h1>
+<p class="muted">手机连接状态页</p>
+<p class="state"><span class="dot"></span>${up?'服务在线':'服务未开启'}</p>
+${up?'':'<p class="muted">请先在电脑上启动该服务，然后刷新本页。</p>'}
+</section>
+<section>
+<h2>连接地址</h2>
+<code>${url}</code>
+</section>
+<section>
+<h2>手机如何发现</h2>
+<ol>
+<li>手机与电脑连接同一 Wi-Fi。</li>
+<li>打开 ${app} 的「连接电脑」页，稍候列表会出现这台电脑，点选即可连接。</li>
+<li>列表里没有时，在地址框手动输入上面的地址。使用 Tailscale 跨网段时同样这样填写。</li>
+</ol>
+</section>
+<section>
+<h2>下载应用</h2>
+<p class="muted">在 GitHub Releases 选择标题带 Android 的正式版 APK。</p>
+<a class="btn" href="https://github.com/dieWehmut/${app}/releases" target="_blank" rel="noreferrer">下载 ${app} Android APK</a>
+</section>
+<section>
+<p class="muted">新手机首次连接需要配对，未配对的设备无法访问电脑上的任何内容。请在应用内发起配对，并按电脑上的提示确认。</p>
+${loopback?'<a class="pair" href="/pairing">打开本机配对页</a><span class="muted">（仅电脑本机可见）</span>':''}
+</section>
+</main>
+</body>
+</html>
+`;
+}
+export function forward(req,session,app,links,head) {
   const spec=routes[app], ws=head!==undefined;
   const fail=code=>{
     if(ws)session.end('HTTP/1.1 '+code+' Rejected\r\nConnection: close\r\n\r\n');
     else if(session.headersSent)session.destroy();
     else session.writeHead(code,{'Cache-Control':'no-store',Connection:'close'}).end();
   };
+  if(!ws && (req.url==='/pairing'||req.url.startsWith('/pairing?')||req.url.startsWith('/pairing/'))) {
+    return servePanel(req,session,app,links,online.has(app)).catch(()=>fail(500));
+  }
+  if(!ws && status(req,app,links)===0) {
+    const body=statusPage(app,req.socket.localAddress,online.has(app),req.socket.remoteAddress==='127.0.0.1');
+    session.writeHead(200,{
+      'Content-Type':'text/html; charset=utf-8',
+      'Content-Length':Buffer.byteLength(body),
+      'Cache-Control':'no-store',
+      'X-Content-Type-Options':'nosniff',
+      'Referrer-Policy':'no-referrer',
+      'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    });
+    return session.end(req.method==='HEAD'?undefined:body);
+  }
   const denied=accept(req,app,links,ws);
   if(denied)return fail(denied);
   if(!online.has(app))return fail(503);
@@ -111,6 +205,7 @@ function forward(req,session,app,links,head) {
   const pipe=request({hostname:'127.0.0.1',port:spec.target,path:req.url,method:req.method,headers,
      agent:false,timeout:90000},res=>{
     if(ws){res.resume();return fail(502)}
+    if(req.method==='POST' && req.url.split('?')[0]===spec.prefix+'pair' && res.statusCode>=200 && res.statusCode<300) consumePairing(app);
     const reply={'cache-control':'no-store','x-content-type-options':'nosniff'};
     for(const h of ['content-length','content-type','retry-after','content-encoding']) if(res.headers[h])reply[h]=res.headers[h];
     session.writeHead(res.statusCode,reply);

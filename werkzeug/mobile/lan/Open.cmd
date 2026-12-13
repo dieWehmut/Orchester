@@ -18,11 +18,12 @@ echo   4. New Selbstlauf code
 echo   5. Enable scoped Windows firewall rules (administrator)
 echo   6. Stop mobile services
 echo   7. Remove these two firewall rules (administrator)
+echo   8. Open local QR pairing in a browser
 echo   0. Close this window and keep services running
 echo.
-choice /c 12345670 /n /m "Select: "
+choice /c 123456780 /n /m "Select: "
 set "option=%errorlevel%"
-if "%option%"=="8" goto done
+if "%option%"=="9" goto done
 cls
 if "%option%"=="1" (
  call :run status
@@ -38,6 +39,11 @@ if "%option%"=="6" (
  goto done
 )
 if "%option%"=="7" call :run remove-firewall
+if "%option%"=="8" (
+ echo   A. Orchester    B. Entwurf    C. Sandkasten    D. Selbstlauf
+ choice /c ABCD /n /m "App: "
+ if errorlevel 4 (start "" "http://127.0.0.1:48921/pairing") else if errorlevel 3 (start "" "http://127.0.0.1:18082/pairing") else if errorlevel 2 (start "" "http://127.0.0.1:48124/pairing") else (start "" "http://127.0.0.1:7337/pairing")
+)
 goto menu
 :run
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0Android-LAN.ps1" %*

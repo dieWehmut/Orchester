@@ -11,6 +11,12 @@ usage() {
 }
 case ${1-} in
     start|status|stop) ;;
+    panel|renew)
+        # Private stdio bridge used by the loopback pairing panel. Never write
+        # secrets to a terminal, a log file or a background shell.
+        if [[ $# != 2 || -t 0 || -t 1 || -n ${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-} ]]; then exit 2; fi
+        IFS= read -r handshake
+        [[ $handshake == 'orchester-local-panel-v1' ]] || exit 2 ;;
     codes)
         if [[ ! -t 0 || ! -t 1 || -n ${SSH_CONNECTION-}${SSH_CLIENT-}${SSH_TTY-} ]]; then
             echo 'codes requires a local interactive terminal' >&2
@@ -314,9 +320,9 @@ class Backend:
         if pairs:
             return pairs[-1][0], int(pairs[-1][1])
 
-    def codes(self):
+    def pair_data(self):
         if self.app == 'Sandkasten':
-            return gateway_token(self.record['file']) + '  valid until stop or restart'
+            return gateway_token(self.record['file']), None
         if self.app == 'Orchester':
             pair = self.orchester_code()
             if not pair:
@@ -331,6 +337,23 @@ class Backend:
             code, expires = self.watchdog(False)
             if not re.fullmatch(r'[0-9]{6}', code):
                 raise HostError('code unavailable')
+        return code, expires
+
+    def panel(self, rotate):
+        if rotate:
+            if self.app == 'Sandkasten':
+                raise HostError('restart required')
+            self.refresh()
+        code, expires = self.pair_data()
+        valid_until = min(expires if expires is not None else float('inf'), time.time() + 300)
+        if valid_until <= time.time():
+            return json.dumps({'expired': True})
+        return json.dumps({'code': code, 'expiresAt': int(valid_until * 1000)})
+
+    def codes(self):
+        code, expires = self.pair_data()
+        if expires is None:
+            return code + '  valid until stop or restart'
         stamp = time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(expires))
         if time.time() >= expires:
             return f'expired {stamp} (refresh required)'
@@ -344,6 +367,8 @@ class Backend:
             self.start()
         elif not self.ready():
             raise HostError('not ready' if owned(self.record) else 'stopped')
+        if ACTION in ('panel', 'renew'):
+            return self.panel(ACTION == 'renew')
         if ACTION == 'codes':
             return self.codes()
         if ACTION == 'refresh':
@@ -373,7 +398,11 @@ def main():
             except Exception:
                 status = 'operation failed'
                 failed = True
-            print(f'{app} {HOST}:{PORTS[app]} {status}', flush=True)
+            if ACTION in ('panel', 'renew'):
+                if not failed:
+                    print(status, flush=True)
+            else:
+                print(f'{app} {HOST}:{PORTS[app]} {status}', flush=True)
     return int(failed)
 
 
