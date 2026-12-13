@@ -7,6 +7,14 @@ import type { ModelCatalogStoreStatus } from '../src/stores/model-catalog'
 import { MODEL_CATALOG_FIXTURE } from './fixtures/model-catalog'
 
 /**
+ * The desktop shell the control would see on Windows. The picker must not
+ * grow a second entry point when the shell reports itself as desktop; the
+ * mock exists so a reintroduced chooser would render and fail the assertion.
+ */
+const shell = vi.hoisted(() => ({ enabled: false, platform: undefined as string | undefined }))
+vi.mock('../src/platform/desktop-window', () => ({ desktopWindow: shell }))
+
+/**
  * The model picker, which is the readout made real.
  *
  * It was a readout for as long as the runtime could not be asked to choose; now
@@ -44,11 +52,27 @@ function itemByText(wrapper: ReturnType<typeof mountPicker>, text: string) {
 }
 
 afterEach(() => {
+  shell.enabled = false
+  shell.platform = undefined
   document.body.replaceChildren()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('ModelContextControl readout', () => {
+  it('keeps one model entry even inside the Windows desktop shell', () => {
+    // The desktop shell used to add a second, separate chooser next to the
+    // picker; the composer now offers exactly one way in on every platform.
+    shell.enabled = true
+    shell.platform = 'windows'
+    const wrapper = mountPicker()
+
+    expect(wrapper.findAll('[aria-haspopup="menu"]')).toHaveLength(1)
+    expect(wrapper.find('[data-codex-chooser]').exists()).toBe(false)
+    expect(wrapper.get('[data-model-context-model]').text()).toContain('gpt-5.6')
+    wrapper.unmount()
+  })
+
   it('renders the active model, provider, and effort from the runtime catalog', () => {
     const wrapper = mountPicker()
 
@@ -233,6 +257,58 @@ describe('ModelContextControl picker', () => {
     await nextTick()
     expect(wrapper.find('[data-model-root]').exists()).toBe(false)
     expect(document.activeElement).toBe(outside)
+    wrapper.unmount()
+  })
+
+  it('opens from the keyboard at the matching end and toggles from the trigger', async () => {
+    const wrapper = mountPicker()
+    const trigger = wrapper.get('[data-model-picker] > button')
+
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await nextTick()
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-model-section="models"]').element)
+    await wrapper.get('[data-model-root]').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+
+    // ArrowUp opens the menu with the last row already under the reader.
+    await trigger.trigger('keydown', { key: 'ArrowUp' })
+    await nextTick()
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-model-section="efforts"]').element)
+
+    // Clicking the trigger again closes the menu and hands focus back.
+    await trigger.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-model-root]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
+  })
+
+  it('drops the menu below the trigger when the space above is too short', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 100, right: 300, top: 60, bottom: 94, width: 200, height: 34, x: 100, y: 60, toJSON() {} })
+    vi.stubGlobal('innerHeight', 800)
+    const wrapper = mountPicker()
+    await openPicker(wrapper)
+    const menu = wrapper.get('[data-model-root]').element as HTMLElement
+
+    expect(menu.dataset.placement).toBe('below')
+    expect(menu.style.top).toBe('102px')
+    expect(menu.style.bottom).toBe('auto')
+    expect(parseFloat(menu.style.maxHeight)).toBeLessThanOrEqual(800 - 102 - 8)
+    wrapper.unmount()
+  })
+
+  it('keeps the menu above the trigger when there is room', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 100, right: 300, top: 600, bottom: 634, width: 200, height: 34, x: 100, y: 600, toJSON() {} })
+    vi.stubGlobal('innerHeight', 800)
+    const wrapper = mountPicker()
+    await openPicker(wrapper)
+    const menu = wrapper.get('[data-model-root]').element as HTMLElement
+
+    expect(menu.dataset.placement).toBe('above')
+    expect(menu.style.top).toBe('auto')
+    expect(menu.style.bottom).toBe('208px')
     wrapper.unmount()
   })
 

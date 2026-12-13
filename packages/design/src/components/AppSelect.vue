@@ -68,35 +68,64 @@ function onChange(event: Event): void {
   padding: 0 var(--space-8) 0 var(--space-3);
   border: 1px solid var(--color-border-control);
   border-radius: var(--radius-sm);
+  /* The chevron is two painted triangles, so it hangs off the middle of the
+     field rather than a pixel count from its top: a taller control keeps the
+     arrow centred without a second rule. */
   background:
     var(--color-bg-input)
     linear-gradient(45deg, transparent 50%, var(--color-text-tertiary) 50%) calc(100% - 16px)
-      15px / 6px 6px no-repeat,
+      center / 6px 6px no-repeat,
     linear-gradient(135deg, var(--color-text-tertiary) 50%, transparent 50%) calc(100% - 12px)
-      15px / 6px 6px no-repeat;
+      center / 6px 6px no-repeat;
   color: var(--color-text-primary);
   font: inherit;
+  line-height: var(--leading-normal);
   cursor: pointer;
   appearance: none;
   transition:
     border-color var(--transition-fast) var(--ease-out),
-    background-color var(--transition-fast) var(--ease-out);
+    box-shadow var(--transition-fast) var(--ease-out);
 }
 
 .app-select:hover:not(:disabled) {
   border-color: var(--color-border-control-hover);
 }
 
+/* Focus answers with the shared ring plus a soft accent halo, the same family
+   the inputs beside it belong to. */
 .app-select:focus-visible {
   border-color: var(--color-accent);
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--color-accent-muted);
 }
 
 .app-select[aria-invalid='true'] {
   border-color: var(--color-status-error);
 }
 
+.app-select[aria-invalid='true']:focus-visible {
+  border-color: var(--color-status-error);
+}
+
 .app-select:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+/* The popup is drawn by the platform from these two roles. Naming the option
+   colours keeps the open list legible in both themes even where the field's
+   own paint does not reach inside it. */
+.app-select option {
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+}
+
+.app-select option:checked {
+  color: var(--color-accent);
+}
+
+.app-select option:disabled {
+  color: var(--color-text-disabled);
 }
 </style>
