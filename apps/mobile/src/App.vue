@@ -147,6 +147,11 @@ function usable(host: RemoteHost) {
 function hostError(host: RemoteHost) {
   return host.control.error.value || host.syncError;
 }
+function openPairing(host: RemoteHost) {
+  code.value = "";
+  address.value = host.address;
+  openPage("devices");
+}
 async function connect(device?: SavedDevice) {
   if (device) {
     await fleet.connectSaved(device);
@@ -396,7 +401,7 @@ watch(screen, async () => {
               class="tonal-button"
               @click="
                 host.control.connectionStatus.value === 'needs_pairing'
-                  ? ((address = host.address), openPage('devices'))
+                  ? openPairing(host)
                   : fleet.connectSaved(host)
               "
             >

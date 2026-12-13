@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppIcon from "../components/AppIcon.vue";
+import CompanionPanel from "../components/CompanionPanel.vue";
 type Device = { name: string; address: string };
 defineProps<{
   devices: Device[];
@@ -12,6 +13,11 @@ const address = defineModel<string>("address", { required: true });
 const code = defineModel<string>("code", { required: true });
 const name = defineModel<string>("name", { required: true });
 defineEmits<{ connect: [device?: Device]; forget: [device: Device] }>();
+
+function selectHost(next: string) {
+  code.value = "";
+  address.value = next;
+}
 </script>
 <template>
   <h2 v-if="devices.length" class="subheading">已保存的电脑</h2>
@@ -42,13 +48,16 @@ defineEmits<{ connect: [device?: Device]; forget: [device: Device] }>();
     <label
       >电脑 IP 或地址<input
         v-model="address"
+        @input="code = ''"
         placeholder="192.168.1.20:7337"
         required
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
-        inputmode="url" /></label
-    ><label
+        inputmode="url" />
+    </label>
+    <CompanionPanel discovery :hint="address" :disabled="busy" @select="selectHost" />
+    <label
       >手机名称<input
         v-model="name"
         maxlength="64"
