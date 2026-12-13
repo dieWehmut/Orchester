@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
             }
         });
         registerPlugin(CredentialsPlugin.class);
+        registerPlugin(dev.diewehmut.companion.CompanionPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setBackgroundColor(Color.rgb(27, 17, 14));
         if (getBridge() != null) getBridge().getWebView().setBackgroundColor(Color.rgb(27, 17, 14));
