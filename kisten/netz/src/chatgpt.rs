@@ -28,6 +28,7 @@ use ApiErrorCode::{Unavailable, ValidationFailed};
 
 #[cfg(feature = "static-files")]
 pub(crate) mod gateway;
+mod picker;
 pub mod worker;
 
 const GRANTS: &str = "chatgpt-models.json";
@@ -266,4 +267,23 @@ pub(crate) async fn put(
     require_provider_setup_session(&ctx, &headers).map_err(err)?;
     let Json(input) = input.map_err(|_| err(ApiErrorCode::BadRequest))?;
     handle(ctx, headers, Some(input)).await
+}
+
+/// Only the authenticated desktop is allowed to launch an external conversation.
+pub(crate) async fn chooser(
+    State(ctx): State<ServerContext>,
+    headers: HeaderMap,
+    input: Result<Json<worker::PickerAction>, JsonRejection>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiErrorResponse> {
+    let err = |code| api_error_response(code, request_id_from_headers(&headers));
+    require_provider_setup_session(&ctx, &headers).map_err(err)?;
+    let Json(input) = input.map_err(|_| err(ApiErrorCode::BadRequest))?;
+    let paths = ctx.paths().cloned().ok_or_else(|| err(Unavailable))?;
+    let online = ctx
+        .codex_gateway_running
+        .load(std::sync::atomic::Ordering::Acquire);
+    let result = worker::pick(paths.home(), input, online)
+        .await
+        .unwrap_or_else(|e| serde_json::json!({"error":e}));
+    Ok((no_store_headers(), Json(result)))
 }

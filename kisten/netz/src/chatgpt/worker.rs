@@ -1,4 +1,4 @@
-//! One request over inherited pipes. No webview, listener, config edits or general CLI access.
+//! One bounded request over inherited pipes. No model turn or arbitrary command.
 use super::{load, Grant, Model};
 use orchester_laufzeit::harness::{
     credentials::{provider_secret, CredentialStore, KeyringCredentialStore},
@@ -30,6 +30,67 @@ enum Request {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PickerAction {
+    Picker,
+    OpenChat { provider: String, model: String },
+}
+
+pub(super) async fn pick(home: &Path, action: PickerAction, online: bool) -> Answer {
+    match action {
+        PickerAction::Picker => {
+            let dir = home.to_owned();
+            let models = tokio::task::spawn_blocking(move || {
+                super::picker::inventory(&dir, &KeyringCredentialStore::new(), online)
+            })
+            .await
+            .map_err(|_| "desktop_unavailable")??;
+            Ok(json!({"models":models}))
+        }
+        PickerAction::OpenChat { model, provider } => {
+            if provider == "orchester" && !online {
+                return Err("desktop_unavailable");
+            }
+            super::picker::launch(
+                home,
+                super::picker::Choice { provider, model },
+                &KeyringCredentialStore::new(),
+            )
+            .await
+        }
+    }
+}
+
+/// A saved pairing can outlive the desktop. Probe only the paired loopback
+/// port. Do not send credentials to a process merely listening on that port.
+async fn gateway_online(home: &Path) -> bool {
+    let path = home.join("codex-gateway.json");
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 1024)
+    {
+        return false;
+    }
+    let Some(port) = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["port"].as_u64())
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p >= 1024)
+    else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
 type Answer = Result<Value, &'static str>;
 
 /// Called only by the desktop binary in worker mode.
@@ -44,7 +105,7 @@ pub fn run_chatgpt_worker() {
         if bytes.len() > 262144 {
             return Err("invalid_arguments");
         }
-        let request = serde_json::from_slice(&bytes).map_err(|_| "invalid_arguments")?;
+        let request = serde_json::from_slice::<Request>(&bytes);
         let home = orchester_home()
             .filter(|p| p.is_absolute())
             .ok_or("invalid_config")?;
@@ -52,7 +113,19 @@ pub fn run_chatgpt_worker() {
             .enable_all()
             .build()
             .map_err(|_| "network_error")?
-            .block_on(handle(&home, request, &KeyringCredentialStore::new()))
+            .block_on(async {
+                match request {
+                    Ok(r) => handle(&home, r, &KeyringCredentialStore::new()).await,
+                    Err(_) => {
+                        pick(
+                            &home,
+                            serde_json::from_slice(&bytes).map_err(|_| "invalid_arguments")?,
+                            gateway_online(&home).await,
+                        )
+                        .await
+                    }
+                }
+            })
     };
     let response = run().unwrap_or_else(|code| json!({"error":code}));
     let _ = serde_json::to_writer(std::io::stdout().lock(), &response);

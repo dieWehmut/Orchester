@@ -1,6 +1,6 @@
 //! An optional per-user, loopback-only Codex provider. This is separate from
 //! the management API and does not accept or forward ChatGPT authorization.
-use super::{load, Grant, Model};
+use super::{load, picker::slug, Grant, Model};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
@@ -72,12 +72,6 @@ impl Gateway {
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     }
-}
-
-// Pin the destination in the slug. A cached menu item must not silently start
-// sending the same thread to a replacement provider under a reused alias.
-fn slug(g: &Grant) -> String {
-    format!("orchester-{}-{}", g.alias, &g.id[..16])
 }
 
 async fn catalog(State(g): State<Gateway>, h: HeaderMap) -> Result<Response, StatusCode> {

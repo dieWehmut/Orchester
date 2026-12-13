@@ -83,6 +83,10 @@ fn api_router() -> Router<ServerContext> {
         .route("/agents/activity/{id}", get(crate::agent_activity::detail))
         .route("/models", get(model_catalog_handler))
         .route(
+            "/models/chatgpt/chooser",
+            post(crate::chatgpt::chooser).layer(DefaultBodyLimit::max(2048)),
+        )
+        .route(
             "/models/chatgpt",
             get(crate::chatgpt::get)
                 .put(crate::chatgpt::put)
