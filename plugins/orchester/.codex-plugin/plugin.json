@@ -1,21 +1,21 @@
 {
   "name": "orchester",
-  "version": "0.2.0",
-  "description": "按你的指派，将选定的材料交给一位或多位协作者只读审阅，并在原会话中归纳意见。",
+  "version": "0.3.0",
+  "description": "在同一列表中选择 Orchester 自定义模型和官方 GPT 新建聊天，也可指派协作者只读审阅选段。",
   "author": {
     "name": "Orchester"
   },
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
-    "displayName": "Orchester 协作审阅",
-    "shortDescription": "邀请指定的协作者审阅选段，在当前对话中对比意见。",
-    "longDescription": "先确认每位协作者将收到的内容、目标服务和预计用量，再分别提交任务。你可以查看进度、单独取消或重试失败的任务。在 Orchester 的模型设置中选择协作者，可直接使用已保存的 Responses 和 Anthropic 模型。",
+    "displayName": "Orchester",
+    "shortDescription": "选择自定义模型或官方 GPT 新建聊天，或邀请协作者审阅选段。",
+    "longDescription": "在会话内查看自动更新的模型列表。选好模型后，点击「在 ChatGPT 中新建」并审批，打开空白新聊天，当前对话保持不变。也可以在原会话中确认材料和预计用量，指派协作者只读审阅，跟踪进度并单独取消或重试。",
     "developerName": "Orchester",
     "category": "Productivity",
-    "capabilities": ["Read"],
+    "capabilities": ["Read", "Write"],
     "defaultPrompt": [
-      "列出 Orchester 的协作者，标明哪些是本地模拟。",
+      "打开 Orchester 模型选择器，列出自定义模型和官方 GPT。",
       "请 Orchester 用 mock-reviewer 本地演示只读审稿，材料是「本报告计划分三章，共有四个章节。」",
       "请 Orchester 让两位协作者分别核查选段的事实和逻辑，先给我看各自的外发范围和预计用量。"
     ],

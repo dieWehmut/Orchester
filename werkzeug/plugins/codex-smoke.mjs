@@ -5,6 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
@@ -48,7 +49,7 @@ async function host(t, env, cleanup) {
     }
   }
   const info = await rpc('initialize', {
-    clientInfo: { name: 'orchester_smoke', version: '0.2.0' }, capabilities: { experimentalApi: true },
+    clientInfo: { name: 'orchester_smoke', version: '0.3.0' }, capabilities: { experimentalApi: true },
   });
   t.diagnostic(info.userAgent);
   send({ method: 'initialized' });
@@ -59,10 +60,25 @@ async function host(t, env, cleanup) {
     cwd: env.CODEX_HOME, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
   });
   const threadId = thread.id;
-  const { data } = await rpc('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly' });
+  const { data } = await rpc('mcpServerStatus/list', { threadId, detail: 'full' });
   const server = data.find(s => s.name === 'orchester');
   assert.deepEqual(Object.keys(server.tools).sort(),
-    ['cancel', 'delegate', 'get_progress', 'get_result', 'list_collaborators']);
+    ['cancel', 'delegate', 'get_progress', 'get_result', 'list_collaborators',
+      'model_picker', 'open_model_chat', 'refresh_model_picker']);
+  const uri = server.tools.model_picker._meta.ui.resourceUri;
+  assert.match(uri, /^ui:\/\/orchester\//);
+  assert.deepEqual(server.tools.refresh_model_picker._meta.ui, { visibility: ['app'] });
+  assert.deepEqual(server.tools.open_model_chat._meta.ui, { visibility: ['app'] });
+  assert.equal(server.resources.length, 1);
+  assert.equal(server.resources[0].uri, uri);
+  const { contents } = await rpc('mcpServer/resource/read', { threadId, server: server.name, uri });
+  assert.equal(contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.equal(contents[0].text, readFileSync(join(root, 'plugins/orchester/model-picker.html'), 'utf8'));
+  const picker = await rpc('mcpServer/tool/call', {
+    threadId, server: server.name, tool: 'model_picker', arguments: {},
+  });
+  assert.equal(picker.isError, true);
+  assert.deepEqual(JSON.parse(picker.content[0].text), { error: 'desktop_unavailable' });
   return async (tool, args = {}) => {
     const reply = await rpc('mcpServer/tool/call', {
       threadId, server: server.name, tool, arguments: args,
@@ -73,7 +89,7 @@ async function host(t, env, cleanup) {
   };
 }
 
-test('installed plugin delegates in one ephemeral Codex thread and retries only B', async t => {
+test('installed plugin serves a picker and delegates in one ephemeral Codex thread, retrying only B', async t => {
   const cleanup = [];
   t.after(async () => {
     const errors = [];
@@ -82,15 +98,13 @@ test('installed plugin delegates in one ephemeral Codex thread and retries only 
     }
     if (errors.length) throw new AggregateError(errors, 'cleanup failed');
   });
-  const base = join(root, 'tmp');
-  mkdirSync(base, { recursive: true });
-  const home = mkdtempSync(join(base, 'orchester-codex-'));
+  const home = mkdtempSync(join(tmpdir(), 'orchester-codex-'));
   const temp = join(home, 'temp');
   mkdirSync(temp);
   cleanup.push(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
   const env = {
     CODEX_HOME: home, HOME: home, USERPROFILE: home, PATH: process.env.PATH,
-    SystemRoot: process.env.SystemRoot, TEMP: temp, TMP: temp, LOCALAPPDATA: home, APPDATA: home,
+    SystemRoot: process.env.SystemRoot, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: home, APPDATA: home,
     ORCHESTER_CONFIG: join(home, 'providers.json'),
     ORCHESTER_SLOT1_KEY: 'fake-key-A', ORCHESTER_SLOT2_KEY: 'fake-key-B',
   };

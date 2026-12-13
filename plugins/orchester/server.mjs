@@ -1,7 +1,10 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { loadCollaborators } from './config.mjs';
-import { createDelegation, tools } from './delegation.mjs';
+import { createDelegation, tools as delegationTools } from './delegation.mjs';
+import { callPicker, pickerResource, pickerTools } from './picker.mjs';
 
+const tools = [...delegationTools, ...pickerTools];
 let collaborators;
 try {
   collaborators = loadCollaborators();
@@ -37,20 +40,39 @@ async function handle(line) {
     if (typeof params?.protocolVersion !== 'string') return error(id, -32602, 'Invalid protocol version');
     version = versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0];
     return reply({
-      protocolVersion: version, capabilities: { tools: {} },
-      serverInfo: { name: 'orchester', version: '0.2.0' },
+      protocolVersion: version, capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'orchester', version: '0.3.0' },
     });
   }
   // Newer hosts probe for discovery before falling back to the initialize handshake.
   if (method === 'server/discover') return error(id, -32601, 'Method not found');
   if (!version) return error(id, -32002, 'Server not initialized');
   if (method === 'tools/list') return reply({ tools });
+  if (method === 'resources/list') return reply({ resources: [pickerResource] });
+  if (method === 'resources/templates/list') return reply({ resourceTemplates: [] });
+  if (method === 'resources/read') {
+    if (typeof params?.uri !== 'string' || Object.keys(params).some(k => !['uri', '_meta'].includes(k))) {
+      return error(id, -32602, 'Invalid resource parameters');
+    }
+    const { uri, mimeType } = pickerResource;
+    if (params.uri !== uri) return error(id, -32002, 'Resource not found');
+    try {
+      const text = readFileSync(new URL('./model-picker.html', import.meta.url), 'utf8');
+      const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
+      return reply({ contents: [{ uri, mimeType, text, _meta: { ui } }] });
+    } catch {
+      return error(id, -32603, 'Picker unavailable');
+    }
+  }
   if (method !== 'tools/call') return error(id, -32601, 'Method not found');
   if (!tools.some(tool => tool.name === params?.name) ||
       Object.keys(params).some(k => !['name', 'arguments', '_meta'].includes(k))) {
     return error(id, -32602, 'Invalid tool or parameters');
   }
-  const data = await service.call(params.name, params.arguments === undefined ? {} : params.arguments);
+  const args = params.arguments === undefined ? {} : params.arguments;
+  const data = pickerTools.some(tool => tool.name === params.name)
+    ? await callPicker(params.name, args)
+    : await service.call(params.name, args);
   const result = {
     content: [{ type: 'text', text: JSON.stringify(data) }],
     isError: Boolean(data.error && !data.jobId),

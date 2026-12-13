@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-async function client(t, collaborators, keys = {}) {
+async function client(t, collaborators, keys = {}, protocolVersion = '2025-11-25') {
   const home = mkdtempSync(join(tmpdir(), 'orchester-mcp-'));
-  const env = { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, ...keys };
+  const env = { HOME: home, USERPROFILE: home, LOCALAPPDATA: home, SystemRoot: process.env.SystemRoot, ...keys };
   if (collaborators) {
     env.ORCHESTER_CONFIG = join(home, 'providers.json');
     writeFileSync(env.ORCHESTER_CONFIG, JSON.stringify({ collaborators }));
@@ -51,7 +51,8 @@ async function client(t, collaborators, keys = {}) {
     const { result, error } = await rpc('tools/call', { name, arguments: args });
     assert.equal(error, undefined);
     const data = JSON.parse(result.content[0].text);
-    assert.deepEqual(data, result.structuredContent);
+    if (protocolVersion >= '2025-06-18') assert.deepEqual(data, result.structuredContent);
+    else assert.equal(result.structuredContent, undefined);
     assert.equal(result.isError, Boolean(data.error && !data.jobId));
     return data;
   }
@@ -65,20 +66,89 @@ async function client(t, collaborators, keys = {}) {
   }
 
   assert.equal((await rpc('server/discover', {})).error.code, -32601);
-  const init = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-  assert.equal(init.result.protocolVersion, '2025-11-25');
-  assert.deepEqual(init.result.capabilities, { tools: {} });
+  const init = await rpc('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  assert.equal(init.result.protocolVersion, protocolVersion);
+  assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
+  assert.deepEqual(init.result.serverInfo, { name: 'orchester', version: '0.3.0' });
   send({ method: 'notifications/initialized' });
-  return { call, rpc, result, send, read, stdin: child.stdin };
+  return { call, rpc, result, send, read, home, stdin: child.stdin };
 }
 
 const request = { alias: 'mock-reviewer', task: '请审稿', material: '选段一\n数字 42' };
+
+test('one picker resource, app-only data tools and mandatory chat approval', async t => {
+  const { rpc, call } = await client(t);
+  const { tools } = (await rpc('tools/list')).result;
+  const { resources } = (await rpc('resources/list')).result;
+  assert.equal(resources.length, 1);
+  const [{ uri, mimeType }] = resources;
+  assert.match(uri, /^ui:\/\/orchester\//);
+  assert.equal(mimeType, 'text/html;profile=mcp-app');
+  assert.deepEqual(tools.filter(t => t._meta?.ui.resourceUri).map(t => t.name), ['model_picker']);
+  const picker = tools.find(t => t.name === 'model_picker');
+  assert.equal(picker._meta.ui.resourceUri, uri);
+  assert.equal(picker.annotations.readOnlyHint, true);
+  for (const name of ['refresh_model_picker', 'open_model_chat']) {
+    const tool = tools.find(t => t.name === name);
+    assert.deepEqual(tool._meta.ui, { visibility: ['app'] });
+    assert.equal(tool.annotations.readOnlyHint, name === 'refresh_model_picker');
+  }
+  const read = name => readFileSync(join(import.meta.dirname, '..', name), 'utf8');
+  assert.equal(JSON.parse(read('.codex-plugin/plugin.json')).version, '0.3.0');
+  const config = JSON.parse(read('.mcp.json')).mcpServers.orchester;
+  assert.equal(config.tools.open_model_chat.approval_mode, 'prompt');
+  assert.equal(config.tools.delegate.approval_mode, 'prompt');
+  const { contents } = (await rpc('resources/read', { uri })).result;
+  assert.equal(contents.length, 1);
+  assert.equal(contents[0].uri, uri);
+  assert.equal(contents[0].mimeType, mimeType);
+  assert.equal(contents[0].text, read('model-picker.html'));
+  assert.deepEqual(contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+  assert.deepEqual((await rpc('resources/templates/list')).result.resourceTemplates, []);
+  assert.equal((await rpc('resources/read', { uri, path: '/file' })).error.code, -32602);
+  assert.equal((await rpc('resources/read', { uri: 'file:///private' })).error.code, -32002);
+  assert.deepEqual(await call('model_picker'), { error: 'desktop_unavailable' });
+  assert.deepEqual(await call('open_model_chat', { model: 'gpt-test', provider: 'openai', path: 'x' }),
+    { error: 'invalid_arguments' });
+});
+
+test('legacy text picker uses the fixed worker pipe independently of delegation config',
+  { skip: process.platform === 'win32' && 'POSIX stand-in for the Windows executable' }, async t => {
+    const { home, call, send } = await client(t, { bad: {} }, { ORCHESTER_SLOT1_KEY: 'fake-secret' }, '2025-03-26');
+    const dir = join(home, 'Orchester');
+    mkdirSync(dir);
+    const choice = { provider: 'openai', model: 'gpt-test' };
+    const model = { ...choice, label: 'GPT Test', detail: 'OpenAI', available: true };
+    const chat = { opened: true, threadId: '00000000-0000-4000-a000-000000000001' };
+    writeFileSync(join(dir, 'orchester-desktop.exe'), `#!${process.execPath}
+      const fs = require('node:fs');
+      if (process.env.ORCHESTER_SLOT1_KEY || process.argv.slice(2).join(' ') !== '--chatgpt-worker') process.exit(1);
+      const input = fs.readFileSync(0, 'utf8');
+      fs.appendFileSync('calls', input + '\\n');
+      process.stdout.write(fs.readFileSync('response'));
+    `, { mode: 0o700 });
+    const respond = data => writeFileSync(join(home, 'response'), JSON.stringify(data));
+    respond({ models: [{ ...model, token: 'fake-secret' }] });
+    assert.deepEqual(await call('model_picker'), { models: [model] });
+    respond({ models: [] });
+    assert.deepEqual(await call('refresh_model_picker'), { models: [] });
+    send({ method: 'tools/call', params: { name: 'open_model_chat', arguments: choice } });
+    respond({ ...chat, path: 'fake-secret' });
+    assert.deepEqual(await call('open_model_chat', choice), chat);
+    for (const error of ['codex_unavailable', 'stale_selection', 'invalid_arguments', 'private']) {
+      respond({ error });
+      assert.deepEqual(await call('open_model_chat', choice), { error: error === 'private' ? 'desktop_unavailable' : error });
+    }
+    assert.deepEqual(readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+      [{ op: 'picker' }, { op: 'picker' }, ...Array(5).fill({ op: 'open_chat', ...choice })]);
+  });
 
 test('stdio discovery and deterministic local jobs with separate provenance', async t => {
   const { call, rpc, result } = await client(t);
   const { tools } = (await rpc('tools/list')).result;
   assert.deepEqual(tools.map(tool => tool.name),
-    ['list_collaborators', 'delegate', 'get_progress', 'get_result', 'cancel']);
+    ['list_collaborators', 'delegate', 'get_progress', 'get_result', 'cancel',
+      'model_picker', 'refresh_model_picker', 'open_model_chat']);
   assert.ok(tools.every(tool => !tool.inputSchema.additionalProperties));
   const { collaborators } = await call('list_collaborators');
   assert.deepEqual(collaborators.map(c => c.alias), ['mock-author', 'mock-reviewer']);
@@ -108,7 +178,7 @@ test('only allowlisted calls and arguments are accepted, oversized lines resync'
   assert.equal((await read()).error.code, -32600);
   send({ method: 'tools/call', params: { name: 'delegate', arguments: request } });
   assert.deepEqual((await rpc('ping')).result, {});
-  assert.equal((await rpc('resources/read')).error.code, -32601);
+  assert.equal((await rpc('resources/read')).error.code, -32602);
   assert.equal((await rpc('tools/call', { name: 'shell' })).error.code, -32602);
   for (const bad of [
     { endpoint: 'http://127.0.0.1:80' }, { apiKey: 'secret' }, { key: 'secret' },

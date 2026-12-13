@@ -21,6 +21,9 @@
       "tools": {
         "delegate": {
           "approval_mode": "prompt"
+        },
+        "open_model_chat": {
+          "approval_mode": "prompt"
         }
       }
     }
