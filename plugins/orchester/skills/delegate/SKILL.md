@@ -7,6 +7,8 @@ description: 仅在用户明确要求通过 Orchester 指派协作者、演示�
 
 留在原 Codex 会话中，使用 `orchester` 服务。只有用户明确指派才可调用 `delegate`。仅查询名单、进度、结果或取消时，直接办理该项，不创建任务。
 
+用户想查看自定义模型与官方 GPT，或选模型新建聊天时，使用 `model-picker` 技能。协作者名单与新聊天的模型目录分开管理。
+
 ## 确认接收方和材料
 
 1. 调用 `list_collaborators({})`，从 `collaborators` 核对用户指定的别名、服务商和模型。真实服务的 `keyConfigured` 只表示本机发现了凭据。为 false 时，`source: orchester` 的条目在 Orchester 模型设置中检查系统凭据，其他条目检查用户环境变量并重启应用。不要向用户索取密钥。目标不明确时先请用户选择。目标不可用时说明原因，未经确认不换服务。

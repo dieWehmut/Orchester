@@ -56,6 +56,11 @@ async function host(t, env, cleanup) {
   const { marketplaces } = await rpc('plugin/installed', {});
   assert.ok(marketplaces.some(m => m.plugins.some(p =>
     p.id === installed.pluginId && p.installed && p.enabled)));
+  const skills = await rpc('skills/list', { cwds: [env.CODEX_HOME], forceReload: true });
+  const names = skills.data[0].skills.filter(s => s.enabled).map(s => s.name);
+  for (const name of ['orchester:delegate', 'orchester:model-picker']) {
+    assert.ok(names.includes(name), `missing ${name} among ${names.join(', ')}`);
+  }
   const { thread } = await rpc('thread/start', {
     cwd: env.CODEX_HOME, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
   });
