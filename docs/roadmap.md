@@ -33,6 +33,19 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 协议依据见 [Codex App Server 文档](https://learn.chatgpt.com/docs/app-server)及[源仓库说明](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)。[官方 Remote](https://learn.chatgpt.com/docs/remote-connections)用于对照逐台配对、主机执行和审批体验。Orchester 自有服务独立部署，不复用官方配对凭据，也不承诺兼容官方中继。
 
+## P0 与远程输入并行验证官方登录和跨 Provider 委派
+
+用户在 WSL 的官方 Codex 客户端登录一次，在 Orchester 为“作者”和“审稿人”各选一个已配置的 Provider 与模型。主线程仍由原来的 Codex 负责。它可以把一节材料交给作者，再请另一家模型审稿，最后在原线程里展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。
+
+参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下端到端流程尚待交付。
+
+1. **保留主会话。** 通过本机官方客户端建立或恢复受管线程。只记录客户端类型、线程标识和可用能力。官方登录由客户端维护，禁止提取登录令牌、替换全局默认模型或把第三方请求计入官方账号。每家协作者用各自的本地凭据或独立登录的 CLI，分别显示用量来源。
+2. **选择协作者。** 在本地 GUI 和桌面端分别设置角色、Provider、模型、预算和允许读取的材料。提交时冻结本次任务的配置，支持同名模型来自不同 Provider。优先复用已有的 Responses 和 Anthropic 传输，明确显示尚未支持的协议。子任务默认只读，不继承终端、文件写入、审批和继续委派权。
+3. **收发任务。** 主线程可通过本机受限委派工具请求协作，也可由用户手动发起。首次向新服务发送内容前预览目的地、选段和附件。只发送获准的上下文，不转发整个会话。主机将任务号、角色、输入版本、用量和结果关联起来。结果按来源展示为待审材料，由主线程决定采纳或退回，不能作为工具指令自动执行。
+4. **隔离故障。** 子任务超时、凭据失效、预算耗尽或用户取消时，保留主线程和已完成结果。只重试被选中的步骤，未经确认不切换服务。Android 可选已授权角色、审阅外发范围和撤销任务。中继只转发加密事件，Pages 用虚构任务回放选择与失败恢复。
+
+**验收用例**　在官方登录的同一条 WSL Codex 线程中，连续发出两次主请求，中间让两个不同 Provider 并行完成指定子任务。令 B 首次失败，再单独重试 B。核对线程标识未变、无需重新登录、A 只调用一次、B 只收到批准的材料、全局模型和凭据配置未被改写。先用两个本地模拟端点校验请求隔离与失败路径，再在明确授权和用量预算内用真实账号验收。演示仅保留脱敏记录。
+
 ## P1 多 Agent 协同写作
 
 1. **拆题与分工。** 在 `kisten/laufzeit` 中为一个写作任务保存大纲、章节负责人、来源清单、预算和截止时间。两名作者读取同一版材料，分别在独立目录写草稿。保存每次委派的父任务、运行 ID、输入版本和产物摘要。
