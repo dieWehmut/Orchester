@@ -35,7 +35,23 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 ## P0 与远程输入并行验证官方登录和跨 Provider 委派
 
-用户在 WSL 的官方 Codex 客户端登录一次，在 Orchester 为“作者”和“审稿人”各选一个已配置的 Provider 与模型。主线程仍由原来的 Codex 负责。它可以把一节材料交给作者，再请另一家模型审稿，最后在原线程里展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。
+用户留在 **Windows 官方 ChatGPT 桌面应用**，用已登录的账号进入本机 Codex 会话。在同一窗口里，用户请 Orchester 把一节材料交给作者，再请另一家模型审稿，最后由原会话展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。其他模型作为工具参与，官方模型选择器和账号设置保持原样。
+
+### 第一版插件
+
+| 入口 | 计划与验收边界 |
+| --- | --- |
+| Windows ChatGPT → Codex | 优先交付个人插件，包含操作说明和本机 MCP 服务。工具只支持列出已配置的协作者、提交一次委派、查进度、取结果和取消。先用本地模拟服务通过一次只读审稿，在原聊天里展示来源，移除插件后原聊天仍可独立使用 |
+| Work 与普通 Chat | 按[官方插件打包方式](https://developers.openai.com/plugins/build/plugins)分别复测本机 Work 和 Codex 的个人插件目录。普通 Chat 单独核对[插件与工作区可用性](https://learn.chatgpt.com/docs/plugins)，不假定能加载同一个本机插件。仅在远程工具获准后另验 HTTPS MCP 方案 |
+| Windows 与 WSL | Windows 本地插件负责工具调用，WSL 内的执行器独立启动、显式配对。工作站离线或 Windows 沙箱拒绝 WSL 时，报告不可用，禁止擅自提权或改投云端。先验证同机模型任务，再引入跨网络中继 |
+
+按以下社区项目设计实测对照。各项目的说明仅作选型依据，需在目标应用版本复测。
+
+- [model-team](https://github.com/huangbai-AI/model-team) 用于比较按需委派、上下文裁剪与多模型并行，首个用例让两个模型分别检查同一段文字的事实与逻辑。
+- [codex-dsh-bridge](https://github.com/linglanxin/codex-dsh-bridge) 与 [codex-dsh-desktop](https://github.com/Hyper66666/codex-dsh-desktop) 用于比较 Windows 下 DSH 会话可见性、阻塞问题回传、退回修改与产物复核。前者为实验性串行方案。
+- [PAL MCP](https://github.com/BeehiveInnovations/pal-mcp-server) 用于比较 API 与本机 CLI 适配；[External Models for Codex](https://github.com/yilibinbin/external-models-for-codex) 用于对照 CLI 审阅插件的结构。
+
+### 委派与隔离
 
 参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下端到端流程尚待交付。
 
@@ -44,7 +60,7 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 3. **收发任务。** 主线程可通过本机受限委派工具请求协作，也可由用户手动发起。首次向新服务发送内容前预览目的地、选段和附件。只发送获准的上下文，不转发整个会话。主机将任务号、角色、输入版本、用量和结果关联起来。结果按来源展示为待审材料，由主线程决定采纳或退回，不能作为工具指令自动执行。
 4. **隔离故障。** 子任务超时、凭据失效、预算耗尽或用户取消时，保留主线程和已完成结果。只重试被选中的步骤，未经确认不切换服务。Android 可选已授权角色、审阅外发范围和撤销任务。中继只转发加密事件，Pages 用虚构任务回放选择与失败恢复。
 
-**验收用例**　在官方登录的同一条 WSL Codex 线程中，连续发出两次主请求，中间让两个不同 Provider 并行完成指定子任务。令 B 首次失败，再单独重试 B。核对线程标识未变、无需重新登录、A 只调用一次、B 只收到批准的材料、全局模型和凭据配置未被改写。先用两个本地模拟端点校验请求隔离与失败路径，再在明确授权和用量预算内用真实账号验收。演示仅保留脱敏记录。
+**验收用例**　在 Windows ChatGPT 的同一条本机 Codex 线程中，连续发出两次主请求，中间让两个不同 Provider 并行完成指定子任务。令 B 首次失败，再单独重试 B。核对线程标识未变、无需重新登录、A 只调用一次、B 只收到批准的材料、全局模型和凭据配置未被改写。先用两个本地模拟端点校验请求隔离与失败路径，再在明确授权和用量预算内用真实账号验收。另用同一个插件委派给已配对的 WSL 执行器，单独记录权限与重连结果。演示仅保留脱敏记录。
 
 ## P1 多 Agent 协同写作
 
