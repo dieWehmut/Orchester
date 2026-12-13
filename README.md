@@ -35,7 +35,7 @@ Claude Code、Codex CLI、OpenCode 等外部 Agent 只是可选委派能力。Or
 
 ## 示例
 
-**Windows ChatGPT 与 Codex**　[在 Orchester 中选择已配置的模型](docs/orchester-plugin.md)。通过插件把指定选段委派给多家模型，或单独授权 Responses 模型作为本机 Codex 主模型。切换到独立的 Orchester 提供商后即可加载授权目录，官方 GPT 保持直连。
+**Windows ChatGPT 与 Codex**　[在 Orchester 中选择已配置的模型](docs/orchester-plugin.md)。通过插件把指定选段委派给多家模型，或单独授权 Responses 模型作为本机 Codex 主模型。在输入栏点 ChatGPT，或调用插件的 `model_picker`，从自动刷新的列表选择自定义模型或官方 GPT。按提供商创建独立对话，官方 GPT 保持直连。
 
 手机远程控制：参见 [架构与本地部署](docs/design/26-remote-control.md)、[手机端使用说明](apps/mobile/README.md)、[Android 构建](werkzeug/mobile/README.md) 与 [安装版验收记录](docs/design/27-remote-acceptance.md)。电脑通过 `orchester remote --workspace <目录> --bind 0.0.0.0` 启动服务，手机填写电脑 IP 和一次性配对码。`werkzeug/remote` 提供源码启动、Windows 便携打包、局域网防火墙辅助和真实 Agent 验收脚本。
 
