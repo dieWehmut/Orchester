@@ -322,6 +322,8 @@ cargo clippy --all-targets -- -D warnings
 
 ## 路线图
 
+近期交付顺序与验收见[WSL 远程输入、多 Agent 协同写作与四端演示](docs/roadmap.md)。
+
 - **v0.1（当前）独立 Agent 基础**：自主主循环、受治理工具、审批、反馈、记忆、恢复、JSONL 与确定性 mock 测试。
 - **v0.2 稳定本地 Agent**：完整配置目录、`doctor`、持久化运行、更完整的终端交互、验证器和插件。
 - **v0.5 高级委派**：可选外部 Agent 并行运行、结果聚合与对比、PR review 工作流、取消与超时、Git 预检和独立 worktree。
