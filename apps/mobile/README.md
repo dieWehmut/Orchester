@@ -53,3 +53,20 @@ Android 工程需要 Android SDK/JDK；iOS 工程需要 macOS/Xcode 与相应签
 字体对齐版 `6278e3b` 的源码、原生资源和交付门禁见[桌面与手机交付记录](../../docs/design/38-desktop-mobile-final-delivery.md)。手机测试覆盖地址校验、认证请求、幂等重试、分页尾页、断线游标、过期重配、多设备/多项目/多 Agent 工作栏隔离、附件与续接、晚到响应、Android 输入、子页返回、终端关闭回放和字体加载。HTTP/凭据 fixture 与 mock xterm 的通过结果只证明对应客户端逻辑；原生桥接、真实 PTY 和安装另有独立证据。
 
 Android 16 旧参考版的真实模型首轮、续接和强退重连见[安装版验收记录](../../docs/design/27-remote-acceptance.md)。API 37 四导航版本的双设备、目录/附件、任务操作与六主题验收见[历史原生记录](../../docs/design/31-mobile-native-branding.md)；后续真实终端输出补读、明确关闭、六主题和 Android 返回验收见[终端及返回记录](../../docs/design/36-mobile-native-back-acceptance.md)。共享字体 APK 的安装哈希、实际 WebView 字体加载和原生桥接结果见[新版交付记录](../../docs/design/38-desktop-mobile-final-delivery.md)。界面说明见[手机端参考 UI](../../docs/design/29-mobile-reference-ui.md)。iOS 工程尚未在 macOS/Xcode 编译或安装，物理 Android 手机网络与安装验收也未完成。
+
+## Android 终端联调记录
+
+2026-12-13 使用 Windows Android SDK 的 API 37 模拟器、WSL 中的 Rust 远控服务和 `adb reverse` 联调。安装 debug APK 与测试 APK 后，`NativeBridgeTest` 的 4 项测试通过，`RemoteTerminalTest` 的 1 项测试通过。手机在所选项目新建 Bash PTY，写入带随机后缀的标记文件，读回结果并关闭终端。电脑端在同一测试目录中复核了文件。此轮没有使用付费模型或物理手机。
+
+复现远控测试时，使用无已配对设备的专用模拟器、独立的 `ORCHESTER_HOME` 和位于 `/tmp` 的临时工作目录。在 WSL 运行 `target/debug/orchester remote --workspace "$WORKSPACE" --bind 127.0.0.1 --port 18081`。将该服务的短码及工作目录传给测试。请勿在共享日志中保留短码。
+
+```powershell
+adb -s $Serial reverse tcp:18081 tcp:18081
+try {
+  adb -s $Serial shell am instrument -w -e class dev.orchester.mobile.RemoteTerminalTest -e gateway http://127.0.0.1:18081 -e code $Code -e workspace $Workspace dev.orchester.mobile.test/androidx.test.runner.AndroidJUnitRunner
+} finally {
+  adb -s $Serial reverse --remove tcp:18081
+}
+```
+
+测试端口 18081 与日常连接默认端口 7337 分开使用。结束后在电脑服务终端输入 `quit`。
