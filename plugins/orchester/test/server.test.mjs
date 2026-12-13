@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fakeWorker } from './worker-fixture.mjs';
 
 async function client(t, collaborators, keys = {}, protocolVersion = '2025-11-25') {
   const home = mkdtempSync(join(tmpdir(), 'orchester-mcp-'));
@@ -115,19 +116,10 @@ test('one picker resource, app-only data tools and mandatory chat approval', asy
 test('legacy text picker uses the fixed worker pipe independently of delegation config',
   { skip: process.platform === 'win32' && 'POSIX stand-in for the Windows executable' }, async t => {
     const { home, call, send } = await client(t, { bad: {} }, { ORCHESTER_SLOT1_KEY: 'fake-secret' }, '2025-03-26');
-    const dir = join(home, 'Orchester');
-    mkdirSync(dir);
+    const { respond, calls } = fakeWorker(home);
     const choice = { provider: 'openai', model: 'gpt-test' };
     const model = { ...choice, label: 'GPT Test', detail: 'OpenAI', available: true };
     const chat = { opened: true, threadId: '00000000-0000-4000-a000-000000000001' };
-    writeFileSync(join(dir, 'orchester-desktop.exe'), `#!${process.execPath}
-      const fs = require('node:fs');
-      if (process.env.ORCHESTER_SLOT1_KEY || process.argv.slice(2).join(' ') !== '--chatgpt-worker') process.exit(1);
-      const input = fs.readFileSync(0, 'utf8');
-      fs.appendFileSync('calls', input + '\\n');
-      process.stdout.write(fs.readFileSync('response'));
-    `, { mode: 0o700 });
-    const respond = data => writeFileSync(join(home, 'response'), JSON.stringify(data));
     respond({ models: [{ ...model, token: 'fake-secret' }] });
     assert.deepEqual(await call('model_picker'), { models: [model] });
     respond({ models: [] });
@@ -139,7 +131,7 @@ test('legacy text picker uses the fixed worker pipe independently of delegation 
       respond({ error });
       assert.deepEqual(await call('open_model_chat', choice), { error: error === 'private' ? 'desktop_unavailable' : error });
     }
-    assert.deepEqual(readFileSync(join(home, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+    assert.deepEqual(calls(),
       [{ op: 'picker' }, { op: 'picker' }, ...Array(5).fill({ op: 'open_chat', ...choice })]);
   });
 

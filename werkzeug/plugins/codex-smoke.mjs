@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fakeWorker } from '../../plugins/orchester/test/worker-fixture.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const codex = process.env.CODEX_BIN || 'codex';
@@ -146,6 +147,15 @@ test('installed plugin serves a picker and delegates in one ephemeral Codex thre
   }
   writeFileSync(env.ORCHESTER_CONFIG, JSON.stringify({ collaborators }));
   const call = await host(t, env, cleanup);
+  if (process.platform !== 'win32') {
+    const worker = fakeWorker(home);
+    const model = { provider: 'openai', model: 'gpt-test', label: 'GPT Test', detail: 'OpenAI', available: true };
+    worker.respond({ models: [{ ...model, token: 'fake-key-private' }] });
+    assert.deepEqual(await call('model_picker'), { models: [model] });
+    worker.respond({ models: [] });
+    assert.deepEqual(await call('refresh_model_picker'), { models: [] });
+    assert.deepEqual(worker.calls(), [{ op: 'picker' }, { op: 'picker' }]);
+  }
   assert.deepEqual((await call('list_collaborators')).collaborators.map(c => c.alias), ['A', 'B']);
   const start = alias => call('delegate', { alias, task: '只读', material: '选段' + alias, inputVersion: 'v1' });
   async function result({ jobId }) {
