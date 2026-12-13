@@ -157,7 +157,8 @@
       "notifications": "通知",
       "import": "匯入",
       "profile": "個人資料",
-      "keybindings": "快速鍵"
+      "keybindings": "快速鍵",
+      "pairing": "手機配對"
     },
     "keybindings": {
       "description": "這裡的每個快速鍵都由應用程式中已掛載的某個部分回應；變更它就會變更應用程式的行為。",
@@ -239,6 +240,14 @@
     },
     "about": {
       "description": "Orchester 將本地 Rust 執行時與 Web 工作區、桌面外殼和命令列客戶端結合在一起。"
+    },
+    "pairing": {
+      "title": "Orchester 手機配對",
+      "description": "將手機上的 Orchester 手機應用程式與這台電腦配對。打開本分區後，下方會載入配對服務。",
+      "frameTitle": "Orchester 手機配對",
+      "waiting": "正在等待配對服務…",
+      "missing": "配對服務沒有回應。請先在這台電腦上執行 Windows 電腦端的 Open.cmd 啟動服務，然後重新載入。",
+      "reload": "重新載入"
     },
     "groups": {
       "personal": "個人",

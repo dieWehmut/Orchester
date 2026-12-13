@@ -90,6 +90,7 @@ describe('SettingsView', () => {
       'keybindings',
       'pet',
       'providers',
+      'pairing',
       'about',
     ])
     expect(wrapper.get('[data-settings-nav]')).toBeTruthy()

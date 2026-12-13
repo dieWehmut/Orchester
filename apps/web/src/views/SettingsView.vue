@@ -24,6 +24,7 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Smartphone,
   Upload,
   UserRound,
 } from '@lucide/vue'
@@ -58,6 +59,7 @@ import {
 import { useI18n } from '../i18n'
 import ShortcutEditor from '../components/settings/ShortcutEditor.vue'
 import ProviderSettings from '../components/settings/ProviderSettings.vue'
+import PhonePairing from '../components/settings/PhonePairing.vue'
 import { readDocumentPlatform, readSystemPlatform } from '@orchester/design'
 import { shortcutRegistry } from '../shortcuts'
 import {
@@ -77,6 +79,7 @@ type SettingsSection =
   | 'pet'
   | 'keybindings'
   | 'providers'
+  | 'pairing'
   | 'about'
 
 const { t, locale, setLocale } = useI18n()
@@ -125,6 +128,7 @@ const SECTIONS: readonly SettingsSection[] = [
   'pet',
   'keybindings',
   'providers',
+  'pairing',
   'about',
 ]
 
@@ -173,6 +177,12 @@ const navEntries: readonly SettingsNavEntry[] = [
     group: 'personal',
   },
   { id: 'providers', labelKey: 'settings.sections.providers', icon: Plug, group: 'integrations' },
+  {
+    id: 'pairing',
+    labelKey: 'settings.sections.pairing',
+    icon: Smartphone,
+    group: 'integrations',
+  },
   { id: 'about', labelKey: 'settings.sections.about', icon: Info, group: 'integrations' },
 ]
 
@@ -894,6 +904,19 @@ const previewAfter = computed(() => [
         <h2>{{ t('settings.sections.providers') }}</h2>
         <p class="settings-view__note">{{ t('settings.providers.description') }}</p>
         <ProviderSettings v-if="activeSection === 'providers'" />
+      </section>
+
+      <section
+        class="settings-view__panel"
+        data-settings-section="pairing"
+        :aria-selected="activeSection === 'pairing'"
+        :hidden="activeSection !== 'pairing'"
+      >
+        <h2>{{ t('settings.pairing.title') }}</h2>
+        <p class="settings-view__note">{{ t('settings.pairing.description') }}</p>
+        <!-- The pairing service is reached only once the reader opens this
+             section, and leaving it unmounts the frame again. -->
+        <PhonePairing v-if="activeSection === 'pairing'" />
       </section>
 
       <section

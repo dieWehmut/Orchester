@@ -47,6 +47,7 @@ describe("settings search", () => {
       "keybindings",
       "pet",
       "providers",
+      "pairing",
       "about",
     ])
     expect(SETTINGS_SECTIONS.every((section) => section.keywords.length > 0)).toBe(true)

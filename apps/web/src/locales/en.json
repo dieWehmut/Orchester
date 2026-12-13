@@ -157,7 +157,8 @@
       "notifications": "Notifications",
       "import": "Import",
       "profile": "Profile",
-      "keybindings": "Keybindings"
+      "keybindings": "Keybindings",
+      "pairing": "Phone pairing"
     },
     "keybindings": {
       "description": "Every shortcut here is one a mounted part of the app answers; changing one changes what the app does.",
@@ -239,6 +240,14 @@
     },
     "about": {
       "description": "Orchester pairs a local Rust runtime with a web workspace, a desktop shell and a command-line client."
+    },
+    "pairing": {
+      "title": "Orchester Phone Pairing",
+      "description": "Pair the Orchester companion app on your phone with this computer. The pairing service below opens when this section is in front.",
+      "frameTitle": "Orchester Phone Pairing",
+      "waiting": "Waiting for the pairing service…",
+      "missing": "The pairing service has not answered. Start the Windows companion with Open.cmd on this computer, then reload the frame.",
+      "reload": "Reload"
     },
     "groups": {
       "personal": "Personal",

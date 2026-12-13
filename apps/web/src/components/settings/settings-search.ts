@@ -16,6 +16,7 @@ export type SettingsSectionId =
   | 'keybindings'
   | 'pet'
   | 'providers'
+  | 'pairing'
   | 'about'
 
 export interface SettingsSectionEntry<Id extends string = string> {
@@ -56,6 +57,24 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionEntry<SettingsSectionId>
   },
   { id: 'pet', label: 'Companion', keywords: ['pet', 'companion', 'visibility', '小萱', '伙伴', '夥伴'] },
   { id: 'providers', label: 'Providers', keywords: ['model', 'api key', 'endpoint'] },
+  {
+    id: 'pairing',
+    label: 'Phone pairing',
+    keywords: [
+      'phone',
+      'pairing',
+      'pair',
+      'mobile',
+      'android',
+      '手机',
+      '手機',
+      '配对',
+      '配對',
+      '安卓',
+      '扫码',
+      '掃碼',
+    ],
+  },
   { id: 'about', label: 'About', keywords: ['version', 'licence', 'license', 'build'] },
 ]
 

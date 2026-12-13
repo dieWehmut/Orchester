@@ -157,7 +157,8 @@
       "notifications": "通知",
       "import": "导入",
       "profile": "个人资料",
-      "keybindings": "快捷键"
+      "keybindings": "快捷键",
+      "pairing": "手机配对"
     },
     "keybindings": {
       "description": "这里的每个快捷键都由应用中已挂载的某个部分响应；改动它就会改动应用的行为。",
@@ -239,6 +240,14 @@
     },
     "about": {
       "description": "Orchester 将本地 Rust 运行时与 Web 工作区、桌面外壳和命令行客户端结合在一起。"
+    },
+    "pairing": {
+      "title": "Orchester 手机配对",
+      "description": "把手机上的 Orchester 手机应用与这台电脑配对。打开本分区后，下方会加载配对服务。",
+      "frameTitle": "Orchester 手机配对",
+      "waiting": "正在等待配对服务…",
+      "missing": "配对服务没有响应。请先在这台电脑上运行 Windows 电脑端的 Open.cmd 启动服务，然后重新加载。",
+      "reload": "重新加载"
     },
     "groups": {
       "personal": "个人",
