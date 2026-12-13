@@ -35,7 +35,15 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 ## P0 与远程输入并行验证官方登录和跨 Provider 委派
 
-用户留在 **Windows 官方 ChatGPT 桌面应用**，用已登录的账号进入本机 Codex 会话。在同一窗口里，用户请 Orchester 把一节材料交给作者，再请另一家模型审稿，最后由原会话展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。其他模型作为工具参与，官方模型选择器和账号设置保持原样。
+用户留在 **Windows 官方 ChatGPT 桌面应用**，用已登录的账号进入本机 Codex 会话。在同一窗口里，用户请 Orchester 把一节材料交给作者，再请另一家模型审稿，最后由原会话展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。协作者由插件按需调用。需要更换 Codex 主模型时，用户可单独授权 Responses 模型并切换提供商。官方登录和 OpenAI 地址保持原样。
+
+### 桌面版 0.1.11 与插件 0.2.0
+
+**2026-12-13**　[模型选择与授权](orchester-plugin.md) · [独立提供商注册](../werkzeug/plugins/connect-codex.mjs) · [切换与卸载验证](../werkzeug/plugins/provider-smoke.mjs)
+
+桌面「设置 → 提供商 → ChatGPT 协作」可以复用已配置的模型和系统凭据。委派支持 Responses 和 Anthropic Messages，手工配置也支持 Chat Completions。每个 Responses 模型另有主模型开关。独立目录只列出已授权的主模型，提交时重新检查授权，按别名和目标指纹识别模型，复用桌面网络层。注册不会修改默认提供商或接管官方 GPT 流量。
+
+Windows 实机验证了安装、更新和状态保留。隔离用户目录中用合成凭据和本机模拟服务，从桌面选中模型并保存，再用 ChatGPT 自带 Codex 0.177.4 选择 Orchester 作为当前提供商。默认模型列表返回该模型，临时线程收到流式回复，MCP 协作者也收到独立的非流式回复。撤销后网关立即拒绝旧编号。Codex 可能缓存主模型列表，实测重新启动后列表已清空。未通过真实供应商计费，也未实测 ChatGPT 图形界面菜单、Work 或普通 Chat。
 
 ### 第一版插件
 
@@ -46,7 +54,7 @@ Windows ChatGPT 自带 Codex 0.177.4 和 WSL Ubuntu 22.04 的 Codex 0.177.4 分�
 在仓库根目录用 Node.js 24 运行测试。集成测试使用临时 Codex 目录和临时密钥，可以用环境变量 `CODEX_BIN` 指定原生可执行文件。
 
 ```sh
-node --test plugins/orchester/test/*.test.mjs werkzeug/plugins/codex-smoke.mjs
+node --test plugins/orchester/test/*.test.mjs werkzeug/plugins/*smoke.mjs
 ```
 
 | 入口 | 计划与验收边界 |
@@ -63,7 +71,7 @@ node --test plugins/orchester/test/*.test.mjs werkzeug/plugins/codex-smoke.mjs
 
 ### 委派与隔离
 
-参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下列出完整目标。第一版已支持基于本机配置的只读文本委派，图形化配置和真实账户验收留待后续。
+参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下列出完整目标。本机已支持图形化配置、只读文本委派及独立主模型目录，真实服务商账户仍待用户选定后验收。
 
 1. **保留主会话。** 通过本机官方客户端建立或恢复受管线程。只记录客户端类型、线程标识和可用能力。官方登录由客户端维护，禁止提取登录令牌、替换全局默认模型或把第三方请求计入官方账号。每家协作者用各自的本地凭据或独立登录的 CLI，分别显示用量来源。
 2. **选择协作者。** 在本地 GUI 和桌面端分别设置角色、Provider、模型、预算和允许读取的材料。提交时冻结本次任务的配置，支持同名模型来自不同 Provider。优先复用已有的 Responses 和 Anthropic 传输，明确显示尚未支持的协议。子任务默认只读，不继承终端、文件写入、审批和继续委派权。
