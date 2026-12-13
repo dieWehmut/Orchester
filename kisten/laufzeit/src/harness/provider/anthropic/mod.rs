@@ -4,7 +4,7 @@ mod model;
 mod request;
 mod response;
 
-pub use model::{AnthropicLanguageModel, AnthropicModelError};
+pub use model::{messages_endpoint, AnthropicLanguageModel, AnthropicModelError};
 pub use request::{
     encode_anthropic_request, encode_anthropic_stream_request, AnthropicRequestError,
     AnthropicRequestOptions, DEFAULT_MAX_OUTPUT_TOKENS,

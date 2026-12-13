@@ -8,6 +8,8 @@ mod agent_process;
 mod agent_status;
 mod api_error;
 mod bootstrap;
+mod chatgpt;
+pub use chatgpt::worker::run_chatgpt_worker;
 mod composer;
 mod config;
 #[cfg(feature = "static-files")]

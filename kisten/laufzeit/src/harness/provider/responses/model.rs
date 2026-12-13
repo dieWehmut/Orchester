@@ -168,7 +168,7 @@ fn map_event_error(error: super::ResponsesResponseError) -> ModelError {
     }
 }
 
-fn responses_endpoint(base_url: &str) -> Result<Url, ResponsesModelError> {
+pub fn responses_endpoint(base_url: &str) -> Result<Url, ResponsesModelError> {
     if base_url.is_empty()
         || base_url
             .chars()

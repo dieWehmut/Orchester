@@ -176,7 +176,7 @@ impl HttpRequest {
         &self.protocol_headers
     }
 
-    pub(crate) fn with_shared_authorization(
+    pub fn with_shared_authorization(
         mut self,
         authorization: Option<Arc<ProviderSecret>>,
     ) -> Self {

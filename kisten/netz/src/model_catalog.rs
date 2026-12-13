@@ -375,7 +375,7 @@ pub(crate) async fn model_provider_handler(
 
 // Provider setup persists configuration and a credential. Keep this boundary
 // even when app_router is served outside the desktop's outer middleware.
-fn require_provider_setup_session(
+pub(crate) fn require_provider_setup_session(
     context: &ServerContext,
     headers: &HeaderMap,
 ) -> Result<(), ApiErrorCode> {

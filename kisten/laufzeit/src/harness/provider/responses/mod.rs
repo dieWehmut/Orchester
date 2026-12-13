@@ -4,7 +4,7 @@ mod model;
 mod request;
 mod response;
 
-pub use model::{ResponsesLanguageModel, ResponsesModelError};
+pub use model::{responses_endpoint, ResponsesLanguageModel, ResponsesModelError};
 pub use request::{
     encode_responses_request, encode_responses_stream_request, ResponsesRequestError,
     ResponsesRequestOptions,

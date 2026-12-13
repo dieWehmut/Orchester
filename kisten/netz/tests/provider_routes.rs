@@ -700,3 +700,94 @@ async fn editing_and_deleting_an_unrelated_provider_preserves_session_model() {
         "other.stable"
     );
 }
+
+#[tokio::test]
+async fn chatgpt_grants_are_explicit_revocable_and_bound_to_the_endpoint() {
+    let ws = Workspace::new();
+    let data = r#"{"model_provider":"relay","model":"demo","model_providers":{"relay":{"name":"Relay","wire_api":"responses","base_url":"https://example.com/v1","api_key":"${secret:stored-account}"}},"model_profiles":{"test":{"model_provider":"relay","model":"demo"}}}"#;
+    ws.write(data);
+    let client = ws.router().await;
+    let path = "/api/v1/models/chatgpt";
+    let read = || Request::get(path).body(Body::empty()).unwrap();
+    let write = |revision: u64, grants: Value| {
+        Request::put(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"revision":revision,"collaborators":grants}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        client
+            .router
+            .clone()
+            .oneshot(read())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut bad = client.clone();
+    bad.headers.remove("x-csrf-token");
+    assert_eq!(
+        bad.oneshot(write(0, json!([]))).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let before = json_body(client.clone().oneshot(read()).await.unwrap()).await;
+    assert!(!before.to_string().contains("stored-account"));
+    assert_eq!(before["models"].as_array().unwrap().len(), 1);
+    assert_eq!(before["models"][0]["destination"], "https://example.com");
+    let grant = json!({"id":before["models"][0]["id"],"role":"审稿","alias":"review","max_tokens":1024,"timeout_ms":15000});
+    assert_eq!(
+        client
+            .clone()
+            .oneshot(write(0, json!([grant, grant])))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let saved = client
+        .clone()
+        .oneshot(write(0, json!([grant])))
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let state = fs::read_to_string(ws.0.join("home/chatgpt-models.json")).unwrap();
+    assert!(!state.contains("example.com") && !state.contains("stored-account"));
+    assert_eq!(fs::read_to_string(ws.config()).unwrap(), data);
+    assert_eq!(
+        client
+            .clone()
+            .oneshot(write(0, json!([])))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    ws.write(&data.replace("example.com", "other.example"));
+    let after = json_body(client.clone().oneshot(read()).await.unwrap()).await;
+    assert_ne!(after["models"][0]["id"], grant["id"]);
+    assert_eq!(
+        client
+            .clone()
+            .oneshot(write(1, json!([grant])))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        client
+            .clone()
+            .oneshot(write(1, json!([])))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        json_body(client.oneshot(read()).await.unwrap()).await["collaborators"],
+        json!([])
+    );
+}

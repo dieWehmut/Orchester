@@ -180,7 +180,7 @@ fn map_response_error(error: AnthropicResponseError) -> ModelError {
 ///
 /// A relay may be configured with the bare host, with `/v1`, or with the full
 /// path, and all three name the same endpoint.
-fn messages_endpoint(base_url: &str) -> Result<Url, AnthropicModelError> {
+pub fn messages_endpoint(base_url: &str) -> Result<Url, AnthropicModelError> {
     if base_url.is_empty()
         || base_url
             .chars()
