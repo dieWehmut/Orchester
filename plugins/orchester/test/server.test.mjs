@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,4 +122,176 @@ test('invalid config does not echo secrets or fall back to mocks', async t => {
   const { call } = await client(t, { test: { apiKey: 'sensitive' } });
   assert.deepEqual(await call('list_collaborators'), { error: 'invalid_config' });
   assert.deepEqual(await call('delegate', request), { error: 'invalid_config' });
+});
+
+const keys = { ORCHESTER_A_KEY: 'fake-A-secret', ORCHESTER_B_KEY: 'fake-B-secret' };
+
+async function endpoint(t, id, protocol) {
+  const server = createServer();
+  const requests = on(server, 'request', { signal: AbortSignal.timeout(5000) });
+  let count = 0;
+  server.on('request', () => count++);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    requests.return();
+    server.close();
+    server.closeAllConnections();
+  });
+  const path = protocol === 'openai' ? '/v1/chat/completions' : '/v1/messages';
+  const config = {
+    endpoint: 'http://127.0.0.1:' + server.address().port + path, protocol,
+    role: 'role-' + id, provider: 'provider-' + id, model: 'same-model',
+    apiKeyEnv: 'ORCHESTER_' + id + '_KEY', maxTokens: 123, timeoutMs: 3000,
+  };
+  async function receive() {
+    const { value: [req, res] } = await requests.next();
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, path);
+    req.setEncoding('utf8');
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    return { res, headers: req.headers, body: JSON.parse(raw) };
+  }
+  return { config, receive, count: () => count };
+}
+
+function expectedBody({ task, material }) {
+  return {
+    model: 'same-model', max_tokens: 123, stream: false,
+    messages: [{ role: 'user', content: JSON.stringify({ task, material }) }],
+  };
+}
+
+test('overlapping HTTP jobs isolate credentials and material, only B is explicitly retried', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const b = await endpoint(t, 'B', 'anthropic');
+  const { call, result } = await client(t, { a: a.config, b: b.config }, keys);
+  const inputA = { alias: 'a', task: '改写', material: '仅给 A 的材料', inputVersion: 'draft-1' };
+  const inputB = { alias: 'b', task: '评审', material: '仅给 B 的材料', inputVersion: 'draft-2' };
+  const jobA = await call('delegate', inputA);
+  const jobB = await call('delegate', inputB);
+  // Both servers must have the complete body before either sends a response.
+  const first = await a.receive();
+  const second = await b.receive();
+  assert.deepEqual(first.body, expectedBody(inputA));
+  assert.deepEqual(second.body, expectedBody(inputB));
+  assert.equal(first.headers.authorization, 'Bearer ' + keys.ORCHESTER_A_KEY);
+  assert.equal(first.headers['x-api-key'], undefined);
+  assert.equal(second.headers.authorization, undefined);
+  assert.equal(second.headers['x-api-key'], keys.ORCHESTER_B_KEY);
+  assert.equal(second.headers['anthropic-version'], '2023-06-01');
+
+  second.res.writeHead(503, { 'retry-after': '0' }).end(keys.ORCHESTER_B_KEY + ' private details');
+  const failed = await result(jobB.jobId);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'provider_http_503');
+  assert.doesNotMatch(JSON.stringify(failed), /private details/);
+  assert.equal((await call('get_progress', { jobId: jobA.jobId })).status, 'running');
+  first.res.end(JSON.stringify({
+    choices: [{ message: { content: 'A output' } }], usage: { prompt_tokens: 11, completion_tokens: 7 },
+  }));
+  const done = await result(jobA.jobId);
+  assert.equal(done.output, 'A output');
+  assert.equal(done.inputVersion, 'draft-1');
+  assert.equal(done.provider, 'provider-A');
+  assert.equal(done.role, 'role-A');
+  assert.deepEqual(done.usage, { source: 'provider', inputTokens: 11, outputTokens: 7 });
+  assert.equal(b.count(), 1);
+
+  const retry = await call('delegate', inputB);
+  assert.notEqual(retry.jobId, jobB.jobId);
+  const third = await b.receive();
+  assert.deepEqual(third.body, second.body);
+  assert.equal(third.headers['x-api-key'], keys.ORCHESTER_B_KEY);
+  third.res.end(JSON.stringify({
+    content: [{ type: 'tool_use', name: 'ignore-me' }, { type: 'text', text: 'B output' }],
+    usage: { input_tokens: 22, output_tokens: 8 },
+  }));
+  const reviewed = await result(retry.jobId);
+  assert.equal(reviewed.output, 'B output');
+  assert.equal(reviewed.untrusted, true);
+  assert.equal(reviewed.provider, 'provider-B');
+  assert.equal(reviewed.inputVersion, 'draft-2');
+  assert.equal(reviewed.model, done.model);
+  assert.deepEqual(reviewed.usage, { source: 'provider', inputTokens: 22, outputTokens: 8 });
+  assert.deepEqual(await result(jobA.jobId), done);
+  assert.deepEqual(await result(jobB.jobId), failed);
+  assert.equal(a.count(), 1);
+  assert.equal(b.count(), 2);
+});
+
+test('cancel and timeout close real HTTP connections, keeping terminal states stable', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const { call, result } = await client(t, {
+    a: a.config, short: { ...a.config, timeoutMs: 300 },
+  }, keys);
+  const first = await call('delegate', { ...request, alias: 'a' });
+  const { res } = await a.receive();
+  const closed = once(res, 'close', { signal: AbortSignal.timeout(3000) });
+  const cancelled = await call('cancel', { jobId: first.jobId });
+  assert.equal(cancelled.status, 'cancelled');
+  await closed;
+
+  const second = await call('delegate', { ...request, alias: 'short' });
+  const slow = await a.receive();
+  const timedOut = once(slow.res, 'close', { signal: AbortSignal.timeout(3000) });
+  slow.res.write('{"choices":');
+  await timedOut;
+  assert.equal((await result(second.jobId)).status, 'timed_out');
+  assert.deepEqual(await result(first.jobId), cancelled);
+  assert.equal(a.count(), 2);
+});
+
+test('no redirects, key echoes, raw errors or unbounded provider responses', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const b = await endpoint(t, 'B', 'anthropic');
+  const { call, result } = await client(t, { a: a.config, b: b.config }, { ORCHESTER_A_KEY: keys.ORCHESTER_A_KEY });
+  const missing = await call('delegate', { ...request, alias: 'b' });
+  assert.equal((await result(missing.jobId)).error, 'missing_or_invalid_key');
+  const reply = content => JSON.stringify({ choices: [{ message: { content } }] });
+  const cases = [
+    ['redirect_refused', res => res.writeHead(307, { location: b.config.endpoint }).end()],
+    ['invalid_response', res => res.end('not JSON ' + keys.ORCHESTER_A_KEY)],
+    ['invalid_response', res => res.end(reply(keys.ORCHESTER_A_KEY))],
+    ['invalid_response', res => res.end(JSON.stringify({ error: 'bad' }))],
+    ['output_too_large', res => res.end(reply('x'.repeat(16385)))],
+    ['response_too_large', res => res.end(reply('x'.repeat(270000)))],
+  ];
+  for (const [code, respond] of cases) {
+    const job = await call('delegate', { ...request, alias: 'a' });
+    respond((await a.receive()).res);
+    const failed = await result(job.jobId);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error, code);
+    assert.equal(failed.output, undefined);
+  }
+  assert.equal(a.count(), cases.length);
+  assert.equal(b.count(), 0);
+});
+
+test('saturation rejects excess work and history eviction preserves running jobs', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const b = await endpoint(t, 'B', 'anthropic');
+  const { call, result } = await client(t, { a: a.config, b: b.config }, { ORCHESTER_A_KEY: keys.ORCHESTER_A_KEY });
+  const { maxConcurrent, maxJobs } = await call('list_collaborators');
+  const active = [];
+  for (let i = 0; i < maxConcurrent; i++) {
+    active.push(await call('delegate', { ...request, alias: 'a' }));
+    await a.receive();
+  }
+  assert.equal((await call('delegate', { ...request, alias: 'a' })).error, 'busy');
+  assert.equal(a.count(), maxConcurrent);
+  const cancelled = active.pop();
+  await call('cancel', { jobId: cancelled.jobId });
+  for (let i = 0; i < maxJobs; i++) {
+    const job = await call('delegate', { ...request, alias: 'b' });
+    assert.equal((await result(job.jobId)).status, 'failed');
+  }
+  assert.equal((await result(cancelled.jobId)).error, 'unknown_job');
+  for (const { jobId } of active) {
+    assert.equal((await call('get_progress', { jobId })).status, 'running');
+    assert.equal((await call('cancel', { jobId })).status, 'cancelled');
+  }
+  assert.equal(b.count(), 0);
 });
