@@ -18,6 +18,7 @@ import { usePageNavigation, type Tab, type Screen } from "./composables/use-page
 import type { FolderPage, Project, Run } from "./client";
 import AppIcon from "./components/AppIcon.vue";
 import AppearancePage from "./components/AppearancePage.vue";
+import CompanionPanel from "./components/CompanionPanel.vue";
 import BottomPicker, { type PickerOption } from "./components/BottomPicker.vue";
 import FolderBrowser from "./components/FolderBrowser.vue";
 import AgentWorkbench from "./components/AgentWorkbench.vue";
@@ -595,6 +596,7 @@ watch(screen, async () => {
               ><small>远程项目与 Agent</small></span
             ><AppIcon name="chevron" />
           </button>
+          <CompanionPanel />
         </div>
       </template>
       <TerminalPage
