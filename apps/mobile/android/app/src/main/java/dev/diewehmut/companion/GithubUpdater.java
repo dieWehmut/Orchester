@@ -240,27 +240,42 @@ public final class GithubUpdater {
         throw new UpdateException("GitHub 下载重定向次数过多。");
     }
 
-    private static String getText(String url, int limit, Progress progress) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        get(url, out, limit, -1, progress);
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
+    private static final Client GITHUB = GithubUpdater::get;
 
-    private static Release latest(String repo, Progress progress) throws IOException, JSONException {
-        String url = "https://api.github.com/repos/" + repository(repo) + "/releases?per_page=50";
-        return selectRelease(repo, getText(url, MAX_JSON, progress));
-    }
+    /** The transport is replaceable in offline tests without changing the trusted URLs. */
+    interface Client {
+        void fetch(String url, OutputStream output, int limit, long expected, Progress progress) throws IOException;
 
-    private static void download(Release release, File file, Progress progress)
-            throws IOException, NoSuchAlgorithmException {
-        byte[] expected = checksum(getText(release.url + ".sha256", MAX_CHECKSUM, ignored -> progress.report(0)),
-                release.fileName);
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (DigestOutputStream out = new DigestOutputStream(new FileOutputStream(file), digest)) {
-            get(release.url, out, MAX_APK, release.size, progress);
+        default String text(String url, int limit, Progress progress) throws IOException {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            fetch(url, out, limit, -1, progress);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
-        if (!MessageDigest.isEqual(digest.digest(), expected)) {
-            throw new UpdateException("安装包 SHA-256 校验失败，请重新下载。");
+
+        default Release latest(String repo, Progress progress) throws IOException, JSONException {
+            String url = "https://api.github.com/repos/" + repository(repo) + "/releases?per_page=50";
+            return selectRelease(repo, text(url, MAX_JSON, progress));
+        }
+
+        default File download(Release release, File directory, Progress progress)
+                throws IOException, NoSuchAlgorithmException {
+            String sum = text(release.url + ".sha256", MAX_CHECKSUM, ignored -> progress.report(0));
+            byte[] expected = checksum(sum, release.fileName);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            File file = File.createTempFile("update-", ".apk", directory);
+            boolean verified = false;
+            try {
+                try (DigestOutputStream out = new DigestOutputStream(new FileOutputStream(file), digest)) {
+                    fetch(release.url, out, MAX_APK, release.size, progress);
+                }
+                if (file.length() != release.size || !MessageDigest.isEqual(digest.digest(), expected)) {
+                    throw new UpdateException("安装包 SHA-256 校验失败，请重新下载。");
+                }
+                verified = true;
+                return file;
+            } finally {
+                if (!verified) delete(file);
+            }
         }
     }
 
@@ -354,7 +369,7 @@ public final class GithubUpdater {
                 File[] old = directory.listFiles((dir, name) -> name.startsWith("update-") && name.endsWith(".apk"));
                 if (old != null) for (File apk : old) delete(apk);
                 Apk installed = installed();
-                Release release = latest(repo, bytes -> checkCancelled());
+                Release release = GITHUB.latest(repo, bytes -> checkCancelled());
                 post(() -> {
                     if (release.code <= installed.code) {
                         message("已是最新版本", "当前版本 " + installed.version + "，无需更新。");
@@ -381,8 +396,7 @@ public final class GithubUpdater {
                 if (!directory.isDirectory() && !directory.mkdirs()) {
                     throw new UpdateException("无法创建更新目录，请检查可用存储空间。");
                 }
-                file = File.createTempFile("update-", ".apk", directory);
-                download(release, file, new Progress() {
+                file = GITHUB.download(release, directory, new Progress() {
                     int lastPercent = -1;
                     @Override public void report(long bytes) throws IOException {
                         checkCancelled();

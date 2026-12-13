@@ -5,17 +5,26 @@ import static org.junit.Assert.*;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /** Offline fixtures only. Uses Android's built-in org.json on device. */
 public class GithubUpdaterTest {
+    @Rule public final TemporaryFolder cache = new TemporaryFolder();
+
     private static final String REPO = "Orchester";
     private static final String TAG = "android-v1.0.1";
     private static final String FILE = "Orchester-Android.apk";
@@ -113,6 +122,47 @@ public class GithubUpdaterTest {
             assertThrows(UpdateException.class,
                     () -> copy(new ByteArrayInputStream(data), out, limit, expected, bytes -> {}));
         }
+    }
+
+    private static Client fixtureClient(String payload, List<String> requests) throws Exception {
+        JSONObject fixture = release(REPO, TAG);
+        fixture.getJSONArray("assets").getJSONObject(0).put("size", 3);
+        String json = new JSONArray().put(fixture).toString();
+        return (url, out, limit, expected, progress) -> {
+            requests.add(url);
+            String body;
+            if (url.endsWith("/releases?per_page=50")) body = json;
+            else if (url.endsWith(".sha256")) body = DIGEST + "  " + FILE + "\n";
+            else body = payload;
+            copy(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), out, limit, expected, progress);
+        };
+    }
+
+    @Test public void queriesReleaseListAndVerifiesDownloadedBytesOffline() throws Exception {
+        List<String> requests = new ArrayList<>();
+        Client client = fixtureClient("abc", requests);
+        Release latest = client.latest(REPO, bytes -> {});
+        File apk = client.download(latest, cache.getRoot(), bytes -> {});
+        assertTrue(apk.isFile());
+        assertEquals(3L, apk.length());
+        assertEquals(Arrays.asList("https://api.github.com/repos/dieWehmut/Orchester/releases?per_page=50",
+                latest.url + ".sha256", latest.url), requests);
+    }
+
+    @Test public void removesCorruptTruncatedAndCancelledDownloads() throws Exception {
+        File directory = cache.getRoot();
+        for (String payload : new String[] {"bad", "ab", "abcd"}) {
+            Client client = fixtureClient(payload, new ArrayList<>());
+            Release latest = client.latest(REPO, bytes -> {});
+            assertThrows(UpdateException.class, () -> client.download(latest, directory, bytes -> {}));
+            assertArrayEquals(new String[0], directory.list());
+        }
+        Client client = fixtureClient("abc", new ArrayList<>());
+        Release latest = client.latest(REPO, bytes -> {});
+        assertThrows(InterruptedIOException.class, () -> client.download(latest, directory, bytes -> {
+            if (bytes > 0) throw new InterruptedIOException();
+        }));
+        assertArrayEquals(new String[0], directory.list());
     }
 
     @Test public void requiresSamePackageExactNewerVersionAndCompleteCurrentSignerSet() throws Exception {
