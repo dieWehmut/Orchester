@@ -198,6 +198,80 @@ test('Responses sends only approved input and reads message text and usage in or
   assert.equal(a.count(), 1);
 });
 
+test('Responses keeps token-limited text and isolates credentials and material from concurrent chat', async t => {
+  const a = await endpoint(t, 'A', 'responses');
+  const b = await endpoint(t, 'B', 'openai');
+  const { call, result } = await client(t, { a: a.config, b: b.config }, keys);
+  const inputA = { task: 'review', material: 'for A only' };
+  const inputB = { task: 'edit', material: 'for B only' };
+  const jobA = await call('delegate', { alias: 'a', ...inputA });
+  const jobB = await call('delegate', { alias: 'b', ...inputB });
+  const first = await a.receive();
+  const second = await b.receive();
+  assert.equal(first.headers.authorization, 'Bearer ' + keys.ORCHESTER_A_KEY);
+  assert.equal(second.headers.authorization, 'Bearer ' + keys.ORCHESTER_B_KEY);
+  assert.ok(!JSON.stringify(first.headers).includes(keys.ORCHESTER_B_KEY));
+  assert.ok(!JSON.stringify(second.headers).includes(keys.ORCHESTER_A_KEY));
+  assert.equal(first.body.input, JSON.stringify(inputA));
+  assert.deepEqual(second.body, expectedBody(inputB));
+
+  second.res.end(JSON.stringify({ choices: [{ message: { content: 'B' }, finish_reason: 'length' }] }));
+  first.res.end(JSON.stringify({
+    status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+    output: [{ type: 'message', status: 'incomplete', content: [{ type: 'output_text', text: 'partial A' }] }],
+    usage: { input_tokens: 0, output_tokens: -1, completion_tokens: 99 },
+  }));
+  const partial = await result(jobA.jobId);
+  assert.equal(partial.status, 'succeeded');
+  assert.equal(partial.output, 'partial A');
+  assert.equal(partial.truncated, true);
+  assert.deepEqual(partial.usage, { source: 'provider', inputTokens: 0, outputTokens: null });
+  const chat = await result(jobB.jobId);
+  assert.equal(chat.output, 'B');
+  assert.equal(chat.truncated, true);
+});
+
+test('Responses rejects failed, filtered, refused, malformed or secret-bearing output', async t => {
+  const a = await endpoint(t, 'A', 'responses');
+  const { call, result } = await client(t, { a: a.config }, keys);
+  const secret = keys.ORCHESTER_A_KEY;
+  const text = value => ({ type: 'output_text', text: value });
+  const message = (...content) => ({ type: 'message', role: 'assistant', content });
+  const output = [message(text('private draft'))];
+  const invalid = [
+    ...['failed', 'cancelled', 'queued', 'in_progress'].map(status => ({ status, output })),
+    { status: 'completed', error: { message: secret }, output },
+    { status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output },
+    { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] },
+    { output: [...output, message({ type: 'refusal', refusal: secret })] },
+    { output: [message(text('Bearer ' + secret))] },
+    { output: [message(text(secret.slice(0, 4)), text(secret.slice(4)))] },
+    { output: [message(text('  '))] },
+    { output: [message(text(123))] },
+    { output: [{ type: 'message', content: 'private draft' }] },
+    { output: [{ ...output[0], status: 'in_progress' }] },
+    { output: [{ ...output[0], role: 'user' }] },
+    { output: [{ type: 'reasoning' }, { type: 'function_call' }], output_text: 'private draft' },
+    { choices: [{ message: { content: 'private draft' } }] },
+  ];
+  const cases = [
+    ...invalid.map(reply => ['invalid_response', res => res.end(JSON.stringify(reply))]),
+    ['invalid_response', res => res.end('not JSON ' + secret)],
+    ['provider_http_429', res => res.writeHead(429).end(secret)],
+    ['output_too_large', res => res.end(JSON.stringify({ output: [message(text('x'.repeat(16384)), text('y'))] }))],
+  ];
+  for (const [code, respond] of cases) {
+    const job = await call('delegate', { ...request, alias: 'a' });
+    respond((await a.receive()).res);
+    const failed = await result(job.jobId);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error, code);
+    assert.equal(failed.output, undefined);
+    assert.doesNotMatch(JSON.stringify(failed), /private draft/);
+  }
+  assert.equal(a.count(), cases.length);
+});
+
 test('overlapping HTTP jobs isolate credentials and material, only B is explicitly retried', async t => {
   const a = await endpoint(t, 'A', 'openai');
   const b = await endpoint(t, 'B', 'anthropic');
