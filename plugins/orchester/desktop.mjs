@@ -5,9 +5,9 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { ProviderError } from './network.mjs';
 
-const errorCode = /^(?:stale_selection|missing_or_invalid_key|invalid_config|invalid_arguments|network_error|provider_http_\d{3}|invalid_response|output_too_large|response_too_large)$/;
+const errorCode = /^(?:stale_selection|codex_unavailable|missing_or_invalid_key|invalid_config|invalid_arguments|network_error|provider_http_\d{3}|invalid_response|output_too_large|response_too_large)$/;
 
-function worker(payload, signal) {
+export function runDesktopWorker(payload, signal) {
   const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
   if (!isAbsolute(local) || /^[\\/]{2}/.test(local)) throw new ProviderError('desktop_unavailable');
   const exe = join(local, 'Orchester', 'orchester-desktop.exe');
@@ -17,12 +17,15 @@ function worker(payload, signal) {
     const child = execFile(exe, ['--chatgpt-worker'], {
       windowsHide: true, shell: false, signal, cwd: local, maxBuffer: 256 * 1024,
       env: { SystemRoot, USERPROFILE, TEMP, TMP, APPDATA, LOCALAPPDATA: local },
-      timeout: payload.timeoutMs ?? 8000,
+      timeout: payload.op === 'open_chat' ? 45000 : payload.timeoutMs ?? 8000,
     }, (err, stdout) => {
       if (err) return fail();
       try {
         const data = JSON.parse(stdout);
-        if (data.error) return reject(new ProviderError(errorCode.test(data.error) ? data.error : 'desktop_unavailable'));
+        if (data.error) {
+          if (typeof data.error !== 'string' || !errorCode.test(data.error)) return fail();
+          return reject(new ProviderError(data.error));
+        }
         resolve(data);
       } catch { fail(); }
     });
@@ -35,7 +38,7 @@ export function hasDesktopGrants() {
   return process.platform === 'win32' && existsSync(join(homedir(), '.orchester', 'chatgpt-models.json'));
 }
 
-export async function readDesktop(invoke = worker) {
+export async function readDesktop(invoke = runDesktopWorker) {
   const { collaborators, unavailable } = await invoke({ op: 'list' });
   if (!Array.isArray(collaborators) || collaborators.length > 32) throw new ProviderError('invalid_config');
   const entries = collaborators.map(entry => {
