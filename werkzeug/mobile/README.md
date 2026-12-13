@@ -29,6 +29,45 @@ device-key binding, and sends an authenticated HTTP request through Capacitor's
 native networking stack to a test server without CORS headers. It does not call a
 model provider or prove that a physical phone can reach a computer over Wi-Fi.
 
+### Live Android terminal test
+
+`RemoteTerminalTest` runs the installed WebView against the Rust remote service.
+It skips a normal test run without live arguments. Use a disposable test profile
+with no saved computers and a separate Linux service with its own test state.
+Set `WORKSPACE` to the canonical absolute path of a new empty directory below
+`/tmp` (letters, digits, dots, underscores and hyphens in path components).
+Use this exact path for the service's `--workspace`. Keep the service on loopback
+and use an existing device-to-host tunnel to port 18081.
+
+After installing the matching debug app and test APKs, set `CODE` to the fresh
+one-use test code. Supply the gateway as a device-reachable HTTP origin on port
+18081 using localhost, 127.0.0.1 or a private IPv4 address.
+
+```sh
+adb shell am instrument -w -r \
+  -e class dev.orchester.mobile.RemoteTerminalTest \
+  -e gateway http://127.0.0.1:18081 -e code "$CODE" -e workspace "$WORKSPACE" \
+  dev.orchester.mobile.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Require `OK (1 test)` and verify the new file on the computer. The WebView pairs
+through the form, selects the exact project path and opens a new PTY. The first
+line checks `pwd -P`, writes with noclobber and prints a receipt. The second
+reads the file with `cat`. The test checks both lines in xterm, confirms process
+closure and waits for the exit event. No Agent run is submitted. The marker and
+the test pairing remain available for inspection.
+
+```bash
+(
+  set -eu
+  shopt -s nullglob
+  files=("$WORKSPACE"/orchester-mobile-*.txt)
+  [[ ${#files[@]} == 1 ]]
+  [[ ${files[0]##*/} =~ ^orchester-mobile-([a-f0-9]{12})\.txt$ ]]
+  printf 'MOBILE%s\n' "${BASH_REMATCH[1]}" | cmp - "${files[0]}"
+)
+```
+
 For emulator troubleshooting, use
 `"$ANDROID_HOME/emulator/emulator" -accel-check`. A successful APK build does not
 require an emulator. Linux acceleration requires usable KVM permissions;
