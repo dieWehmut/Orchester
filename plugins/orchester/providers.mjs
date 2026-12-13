@@ -15,7 +15,30 @@ function count(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function parseReply(raw, anthropic, key) {
+function parseResponses({ status = 'completed', incomplete_details, output }) {
+  const completed = status === 'completed' && incomplete_details == null;
+  const truncated = status === 'incomplete' && incomplete_details?.reason === 'max_output_tokens';
+  if ((!completed && !truncated) || !Array.isArray(output)) throw new ProviderError('invalid_response');
+
+  const parts = [];
+  for (const message of output) {
+    if (message?.type !== 'message') continue;
+    const { content, role = 'assistant', status: messageStatus = 'completed' } = message;
+    if (role !== 'assistant' || !Array.isArray(content) ||
+        (messageStatus !== 'completed' && messageStatus !== status)) {
+      throw new ProviderError('invalid_response');
+    }
+    for (const part of content) {
+      if (part?.type === 'refusal') throw new ProviderError('invalid_response');
+      if (part?.type !== 'output_text') continue;
+      if (typeof part.text !== 'string') throw new ProviderError('invalid_response');
+      parts.push(part.text);
+    }
+  }
+  return { output: parts.join(''), truncated };
+}
+
+function parseReply(raw, protocol, key) {
   let reply;
   try {
     reply = JSON.parse(raw);
@@ -23,20 +46,27 @@ function parseReply(raw, anthropic, key) {
     throw new ProviderError('invalid_response');
   }
   if (!reply || reply.error) throw new ProviderError('invalid_response');
-  const choice = reply.choices?.[0];
-  const output = anthropic
-    ? (Array.isArray(reply.content) && reply.content
+  let output, truncated;
+  if (protocol === 'responses') {
+    ({ output, truncated } = parseResponses(reply));
+  } else if (protocol === 'anthropic') {
+    output = Array.isArray(reply.content) && reply.content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
-      .map(block => block.text).join('\n'))
-    : choice?.message?.content;
+      .map(block => block.text).join('\n');
+    truncated = reply.stop_reason === 'max_tokens';
+  } else {
+    const choice = reply.choices?.[0];
+    output = choice?.message?.content;
+    truncated = choice?.finish_reason === 'length';
+  }
   if (typeof output !== 'string' || !output.trim() || output.includes(key)) {
     throw new ProviderError('invalid_response');
   }
   if (output.length > 16384) throw new ProviderError('output_too_large');
-  const inputTokens = count(anthropic ? reply.usage?.input_tokens : reply.usage?.prompt_tokens);
-  const outputTokens = count(anthropic ? reply.usage?.output_tokens : reply.usage?.completion_tokens);
+  const chat = protocol === 'openai';
+  const inputTokens = count(chat ? reply.usage?.prompt_tokens : reply.usage?.input_tokens);
+  const outputTokens = count(chat ? reply.usage?.completion_tokens : reply.usage?.output_tokens);
   const source = inputTokens === null && outputTokens === null ? 'unavailable' : 'provider';
-  const truncated = anthropic ? reply.stop_reason === 'max_tokens' : choice.finish_reason === 'length';
   return { output, truncated, usage: { source, inputTokens, outputTokens } };
 }
 
@@ -54,13 +84,14 @@ export async function runProvider({ info, endpoint, apiKeyEnv }, { task, materia
   if (info.simulated) return simulate(info.alias, material, signal);
   const key = readKey(apiKeyEnv);
   if (!key) throw new ProviderError('missing_or_invalid_key');
-  const anthropic = info.protocol === 'anthropic';
-  const headers = anthropic
+  const { protocol, model, maxTokens } = info;
+  const headers = protocol === 'anthropic'
     ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
     : { authorization: 'Bearer ' + key };
-  const raw = await post(endpoint, headers, {
-    model: info.model, max_tokens: info.maxTokens, stream: false,
-    messages: [{ role: 'user', content: JSON.stringify({ task, material }) }],
-  }, signal);
-  return parseReply(raw, anthropic, key);
+  const input = JSON.stringify({ task, material });
+  const body = protocol === 'responses'
+    ? { model, max_output_tokens: maxTokens, stream: false, store: false, input }
+    : { model, max_tokens: maxTokens, stream: false, messages: [{ role: 'user', content: input }] };
+  const raw = await post(endpoint, headers, body, signal);
+  return parseReply(raw, protocol, key);
 }

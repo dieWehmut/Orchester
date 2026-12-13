@@ -139,7 +139,7 @@ async function endpoint(t, id, protocol) {
     server.close();
     server.closeAllConnections();
   });
-  const path = protocol === 'openai' ? '/v1/chat/completions' : '/v1/messages';
+  const path = { openai: '/v1/chat/completions', anthropic: '/v1/messages', responses: '/v1/responses' }[protocol];
   const config = {
     endpoint: 'http://127.0.0.1:' + server.address().port + path, protocol,
     role: 'role-' + id, provider: 'provider-' + id, model: 'same-model',
@@ -163,6 +163,40 @@ function expectedBody({ task, material }) {
     messages: [{ role: 'user', content: JSON.stringify({ task, material }) }],
   };
 }
+
+test('Responses sends only approved input and reads message text and usage in order', async t => {
+  const a = await endpoint(t, 'A', 'responses');
+  const { call, result } = await client(t, { a: a.config }, keys);
+  const input = { ...request, alias: 'a', inputVersion: 'local-only' };
+  const job = await call('delegate', input);
+  assert.equal(job.protocol, 'responses');
+  const { res, headers, body } = await a.receive();
+  assert.equal(headers.authorization, 'Bearer ' + keys.ORCHESTER_A_KEY);
+  assert.equal(headers['x-api-key'], undefined);
+  assert.equal(headers['anthropic-version'], undefined);
+  assert.deepEqual(body, {
+    model: 'same-model', max_output_tokens: 123, stream: false, store: false,
+    input: JSON.stringify({ task: input.task, material: input.material }),
+  });
+  res.end(JSON.stringify({
+    status: 'completed', error: null, incomplete_details: null,
+    output: [
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'private' }] },
+      { type: 'message', role: 'assistant', status: 'completed', content: [
+        { type: 'output_text', text: '审稿' }, { type: 'output_text', text: '意见' },
+      ] },
+      { type: 'function_call', arguments: 'ignore', content: [{ type: 'output_text', text: 'tool' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '。' }] },
+    ],
+    usage: { input_tokens: 19, output_tokens: 8, output_tokens_details: { reasoning_tokens: 2 } },
+  }));
+  const done = await result(job.jobId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(done.output, '审稿意见。');
+  assert.equal(done.truncated, false);
+  assert.deepEqual(done.usage, { source: 'provider', inputTokens: 19, outputTokens: 8 });
+  assert.equal(a.count(), 1);
+});
 
 test('overlapping HTTP jobs isolate credentials and material, only B is explicitly retried', async t => {
   const a = await endpoint(t, 'A', 'openai');

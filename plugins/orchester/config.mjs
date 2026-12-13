@@ -46,7 +46,7 @@ function parseConfig(config) {
     for (const label of [role, provider, model]) {
       check(typeof label === 'string' && label.trim() && label.length <= 128 && !/\p{Cc}/u.test(label));
     }
-    check(['openai', 'anthropic'].includes(protocol));
+    check(['openai', 'anthropic', 'responses'].includes(protocol));
     check(Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= 8192);
     check(Number.isInteger(timeoutMs) && timeoutMs >= 100 && timeoutMs <= 120000);
     check(typeof apiKeyEnv === 'string' && /^ORCHESTER_[A-Z0-9_]{1,64}_KEY$/.test(apiKeyEnv));
