@@ -20,6 +20,8 @@ import { computed } from 'vue'
 
 import { useI18n } from '../../i18n'
 import type { ModelCatalogStoreStatus } from '../../stores/model-catalog'
+import { desktopWindow } from '../../platform/desktop-window'
+import CodexChooser from './CodexChooser.vue'
 import ModelSelectionMenu from './ModelSelectionMenu.vue'
 import { effortName, modelMenuGroups, modelReasoningNames } from './model-menu'
 
@@ -166,6 +168,7 @@ function choose(id: string): void {
         <span>{{ needsSetup ? t('run.setupModel') : t('run.retryModels') }}</span>
       </AppButton>
     </template>
+    <CodexChooser v-if="desktopWindow.enabled && desktopWindow.platform === 'windows'" />
   </div>
 </template>
 
