@@ -415,3 +415,51 @@ describe('provider settings dialogs', () => {
     expect(stores.models.catalog).toEqual(EMPTY_CATALOG)
   })
 })
+
+describe('Orchester desktop model sharing', () => {
+  const model = {
+    id: 'e'.repeat(64), protocol: 'responses', provider_name: 'Relay', provider: 'relay',
+    display_name: 'Existing model', model: 'my-model', destination: 'https://example.com',
+  }
+  const grant = { id: model.id, alias: 'review', role: 'Reviewer', max_tokens: 2048, timeout_ms: 60000, picker: false }
+  const state = { schema_version: 1, gateway_running: true, revision: 0, models: [model], collaborators: [] }
+  it('lists existing models on demand and separates native and excerpt-only access', async () => {
+    const get = vi.fn(async (path: string) => path === '/models' ? EMPTY_CATALOG : state)
+    const put = vi.fn(async (_url: string, data: { revision: number; collaborators: unknown[] }) =>
+      ({ ...state, revision: data.revision + 1, collaborators: data.collaborators }))
+    const { wrapper } = setup({ get, put })
+    await flushPromises()
+    expect(get.mock.calls.map(c => c[0])).not.toContain('/models/chatgpt')
+    await wrapper.get('[data-open-sharing]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#share-model').text()).toContain('Existing model')
+    await wrapper.get('[data-add-grant]').trigger('click')
+    expect(wrapper.get('[data-grant]').text()).toContain('https://example.com')
+    expect((wrapper.get('[data-picker]').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('input[name="alias"]').setValue('review')
+    await wrapper.get('[data-picker]').setValue(true)
+    expect(wrapper.get('[data-gateway-status]').text()).toContain('online')
+    await wrapper.get('[data-save-grants]').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith('/models/chatgpt', { revision: 0, collaborators: [{ ...grant, picker: true }] })
+    await wrapper.get('[data-remove-grant]').trigger('click')
+    await wrapper.get('[data-save-grants]').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenLastCalledWith('/models/chatgpt', { revision: 1, collaborators: [] })
+  })
+  it('blocks duplicate aliases and supports removal of stale models', async () => {
+    const get = vi.fn(async (path: string) => path === '/models' ? EMPTY_CATALOG : {
+      ...state, collaborators: [{ ...grant, id: 'unknown' }],
+    })
+    const { wrapper } = setup({ get })
+    await wrapper.get('[data-open-sharing]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('unavailable')
+    await wrapper.get('[data-remove-grant]').trigger('click')
+    await wrapper.get('[data-add-grant]').trigger('click')
+    await wrapper.get('[data-add-grant]').trigger('click')
+    await wrapper.findAll('input[name="alias"]')[1]!.setValue('my-model')
+    expect(wrapper.get('[data-save-grants]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="alert"]').text()).toContain('unique')
+  })
+})

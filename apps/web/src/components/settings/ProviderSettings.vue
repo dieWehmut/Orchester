@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ChevronRight, Pencil, Plus, Settings2, Trash2 } from '@lucide/vue'
+import { Users, ChevronRight, Pencil, Plus, Settings2, Trash2 } from '@lucide/vue'
 import { AppButton, AppDialog, AppInput, AppSelect } from '@orchester/design'
 import { computed, onBeforeUnmount, onMounted, ref, toRaw } from 'vue'
 import type { ProviderEditorModelDto } from '@orchester/protokoll'
 import type { DiscoveredProviderModel } from '../../api/models'
 import { useI18n } from '../../i18n'
 import { useAppStores } from '../../stores/app'
+import ChatGPTSharing from './ChatGPTSharing.vue'
 import ProviderModelEditor from './ProviderModelEditor.vue'
 
 type DiscoveryStatus = 'loading' | 'success' | 'empty' | 'error'
@@ -13,6 +14,7 @@ const providerIdPattern = /^[a-z][a-zA-Z0-9._-]*$/
 const props = withDefaults(defineProps<{ loadOnMount?: boolean }>(), { loadOnMount: true })
 const { t } = useI18n()
 const { models } = useAppStores()
+const sharing = ref(false)
 const editing = ref(false)
 const existing = ref(false)
 const form = ref<HTMLFormElement | null>(null)
@@ -248,6 +250,7 @@ async function refresh(): Promise<void> { await models.load() }
   <div class="provider-settings" data-provider-settings>
     <div class="provider-settings__toolbar">
       <AppButton size="sm" variant="secondary" :disabled="saving" @click="openForm"><Plus :size="16" /> {{ t('settings.providers.add') }}</AppButton>
+      <AppButton size="sm" variant="secondary" :disabled="saving" data-open-sharing @click="sharing = true"><Users :size="16" /> {{ t('settings.sharing.title') }}</AppButton>
       <AppButton size="sm" variant="ghost" :disabled="pending || saving" @click="refresh">{{ t('settings.providers.refresh') }}</AppButton>
     </div>
     <p v-if="pending && !saving" class="provider-settings__note" role="status">{{ t('run.modelLoading') }}</p>
@@ -266,6 +269,7 @@ async function refresh(): Promise<void> { await models.load() }
       </li>
     </ul>
 
+    <ChatGPTSharing v-if="sharing" @close="sharing = false" />
     <AppDialog :open="editing" :title="existing ? t('settings.providerEditor.editService') : t('settings.providers.add')" :close-label="t('settings.providers.cancel')" class="provider-settings__dialog" @close="cancel">
       <form ref="form" class="provider-settings__form" data-provider-form @submit.prevent="save">
         <p v-if="localError" class="provider-settings__error" role="alert">{{ localError }}</p>
@@ -344,7 +348,8 @@ async function refresh(): Promise<void> { await models.load() }
 <style scoped>
 .provider-settings { display: grid; gap: var(--space-4); }
 .provider-settings__toolbar, .provider-settings__row, .provider-settings__row-actions, .provider-settings__catalog-heading, .provider-settings__catalog-actions, .provider-settings__form-actions, .provider-settings__discovery-tools { display: flex; align-items: center; gap: var(--space-2); }
-.provider-settings__toolbar, .provider-settings__catalog-heading { justify-content: space-between; }
+.provider-settings__toolbar { flex-wrap: wrap; }
+.provider-settings__catalog-heading { justify-content: space-between; }
 .provider-settings__list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .provider-settings__row { flex-wrap: wrap; padding: var(--space-3); border: 1px solid var(--color-border-base); border-radius: var(--radius-md); }
 .provider-settings__identity { display: grid; flex: 1; min-inline-size: 0; gap: var(--space-1); overflow-wrap: anywhere; }
