@@ -5,6 +5,8 @@
       "args": ["server.mjs"],
       "cwd": ".",
       "env_vars": [
+        "LOCALAPPDATA",
+        "USERPROFILE",
         "ORCHESTER_CONFIG",
         "ORCHESTER_DEEPSEEK_KEY",
         "ORCHESTER_ANTHROPIC_KEY",

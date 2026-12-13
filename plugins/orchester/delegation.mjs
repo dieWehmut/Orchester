@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { hasDesktopGrants, readDesktop } from './desktop.mjs';
 import { ProviderError } from './network.mjs';
 import { describeCollaborator, runProvider } from './providers.mjs';
 
@@ -43,7 +44,33 @@ function valid({ properties, required }, args) {
       value.trim() && value.length <= properties[key].maxLength);
 }
 
-export function createDelegation(collaborators) {
+export function createDelegation(manual, desktop = { enabled: hasDesktopGrants, read: readDesktop }) {
+  let collaborators = desktop.enabled() ? null : manual;
+
+  async function refresh() {
+    collaborators = null;
+    const next = new Map(manual);
+    let unavailable = 0;
+    if (desktop.enabled()) {
+      try {
+        const data = await desktop.read();
+        unavailable = data.unavailable;
+        for (const [name, item] of next) {
+          if (item.info.simulated) next.delete(name);
+        }
+        for (const entry of data.entries) {
+          if (next.has(entry.info.alias)) return { error: 'duplicate_alias' };
+          next.set(entry.info.alias, entry);
+        }
+      } catch (e) {
+        return { error: e instanceof ProviderError ? e.message : 'desktop_unavailable' };
+      }
+    }
+    collaborators = next;
+    return { collaborators: [...next.values()].map(c => c.run ? c.info : describeCollaborator(c)),
+      unavailable, maxConcurrent, maxJobs };
+  }
+
   const jobs = new Map();
   const active = new Map();
 
@@ -57,6 +84,7 @@ export function createDelegation(collaborators) {
   }
 
   function start(args) {
+    if (!collaborators) return { error: 'list_required' };
     const collaborator = collaborators.get(args.alias);
     if (!collaborator) return { error: 'unknown_alias' };
     if (active.size >= maxConcurrent) return { error: 'busy' };
@@ -74,7 +102,10 @@ export function createDelegation(collaborators) {
     const controller = new AbortController();
     const timer = setTimeout(() => finish(job, 'timed_out'), job.timeoutMs);
     active.set(jobId, { controller, timer });
-    runProvider(collaborator, args, controller.signal).then(
+    const work = collaborator.run
+      ? collaborator.run(args, controller.signal)
+      : runProvider(collaborator, args, controller.signal);
+    work.then(
       result => finish(job, 'succeeded', result),
       err => finish(job, 'failed', { error: err instanceof ProviderError ? err.message : 'network_error' }),
     );
@@ -84,10 +115,8 @@ export function createDelegation(collaborators) {
   function call(name, args) {
     const tool = tools.find(item => item.name === name);
     if (!tool || !valid(tool.inputSchema, args)) return { error: 'invalid_arguments' };
-    if (!collaborators) return { error: 'invalid_config' };
-    if (name === 'list_collaborators') {
-      return { collaborators: [...collaborators.values()].map(describeCollaborator), maxConcurrent, maxJobs };
-    }
+    if (!manual) return { error: 'invalid_config' };
+    if (name === 'list_collaborators') return refresh();
     if (name === 'delegate') return start(args);
     const job = jobs.get(args.jobId);
     if (!job) return { error: 'unknown_job' };

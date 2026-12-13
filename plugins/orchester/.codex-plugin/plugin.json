@@ -1,6 +1,6 @@
 {
   "name": "orchester",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "按你的指派，将选定的材料交给一位或多位协作者只读审阅，并在原会话中归纳意见。",
   "author": {
     "name": "Orchester"
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "Orchester 协作审阅",
     "shortDescription": "邀请指定的协作者审阅选段，在当前对话中对比意见。",
-    "longDescription": "先确认每位协作者将收到的内容、目标服务和预计用量，再分别提交任务。你可以查看进度、单独取消或重试失败的任务。未配置服务时可在本机模拟流程。",
+    "longDescription": "先确认每位协作者将收到的内容、目标服务和预计用量，再分别提交任务。你可以查看进度、单独取消或重试失败的任务。在 Orchester 的模型设置中选择协作者，可直接使用已保存的 Responses 和 Anthropic 模型。",
     "developerName": "Orchester",
     "category": "Productivity",
     "capabilities": ["Read"],

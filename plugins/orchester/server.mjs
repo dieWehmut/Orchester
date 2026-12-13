@@ -16,7 +16,7 @@ function error(id, code, message) {
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-function handle(line) {
+async function handle(line) {
   let request;
   try {
     request = JSON.parse(line);
@@ -38,7 +38,7 @@ function handle(line) {
     version = versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0];
     return reply({
       protocolVersion: version, capabilities: { tools: {} },
-      serverInfo: { name: 'orchester', version: '0.1.0' },
+      serverInfo: { name: 'orchester', version: '0.2.0' },
     });
   }
   // Newer hosts probe for discovery before falling back to the initialize handshake.
@@ -50,7 +50,7 @@ function handle(line) {
       Object.keys(params).some(k => !['name', 'arguments', '_meta'].includes(k))) {
     return error(id, -32602, 'Invalid tool or parameters');
   }
-  const data = service.call(params.name, params.arguments === undefined ? {} : params.arguments);
+  const data = await service.call(params.name, params.arguments === undefined ? {} : params.arguments);
   const result = {
     content: [{ type: 'text', text: JSON.stringify(data) }],
     isError: Boolean(data.error && !data.jobId),
@@ -75,7 +75,7 @@ async function serve() {
       if (!length) continue;
       const response = length > line.length
         ? error(null, -32600, 'Message too large')
-        : handle(line.toString('utf8', 0, length));
+        : await handle(line.toString('utf8', 0, length));
       length = 0;
       if (response && !process.stdout.write(JSON.stringify(response) + '\n')) {
         await once(process.stdout, 'drain');
