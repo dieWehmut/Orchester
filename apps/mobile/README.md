@@ -1,5 +1,7 @@
 # Orchester 手机端
 
+从 [GitHub Releases](https://github.com/dieWehmut/Orchester/releases) 下载 Android 正式版。参照[电脑端配置与配对说明](../../werkzeug/mobile/lan/README.md)启动服务。进入「电脑设备」可发现并选择局域网电脑，通过 Tailscale 子网路由时先填电脑内网 IP 再点「刷新设备」。首次配对后启动时会尝试自动重连。在「检查更新」中下载同签名新版并由系统确认安装。
+
 Vue + Capacitor 客户端。手机输入电脑 IP（省略端口时默认 7337）与电脑显示的配对码，即可连接多台电脑，选择电脑上的真实项目目录，在独立工作栏中管理 Agent 与任务。电脑需先启动远程服务；部署参见 [远程控制设计](../../docs/design/26-remote-control.md)，协议见 [OpenAPI](../../docs/remote.openapi.yaml)。
 
 ## 使用
