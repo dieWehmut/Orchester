@@ -1,0 +1,26 @@
+{
+  "name": "orchester",
+  "version": "0.1.0",
+  "description": "按你的指派，将选定的材料交给一位或多位协作者只读审阅，并在原会话中归纳意见。",
+  "author": {
+    "name": "Orchester"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Orchester 协作审阅",
+    "shortDescription": "邀请指定的协作者审阅选段，在当前对话中对比意见。",
+    "longDescription": "先确认每位协作者将收到的内容、目标服务和预计用量，再分别提交任务。你可以查看进度、单独取消或重试失败的任务。未配置服务时可在本机模拟流程。",
+    "developerName": "Orchester",
+    "category": "Productivity",
+    "capabilities": ["Read"],
+    "defaultPrompt": [
+      "列出 Orchester 的协作者，标明哪些是本地模拟。",
+      "请 Orchester 用 mock-reviewer 本地演示只读审稿，材料是「本报告计划分三章，共有四个章节。」",
+      "请 Orchester 让两位协作者分别核查选段的事实和逻辑，先给我看各自的外发范围和预计用量。"
+    ],
+    "brandColor": "#12665F",
+    "composerIcon": "./assets/orchester.svg",
+    "logo": "./assets/orchester.svg"
+  }
+}

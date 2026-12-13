@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Orchester</title>
+  <rect width="64" height="64" rx="15" fill="#12665F"/>
+  <g fill="none" stroke-width="6" stroke-linecap="round">
+    <path d="M13 32a19 19 0 0 1 32-14" stroke="#FFFFFF"/>
+    <path d="M51 32a19 19 0 0 1-32 14" stroke="#94F4D2"/>
+  </g>
+  <circle cx="13" cy="32" r="6" fill="#FFFFFF"/>
+  <circle cx="51" cy="32" r="6" fill="#94F4D2"/>
+</svg>

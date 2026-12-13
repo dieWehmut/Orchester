@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "orchester": {
+      "command": "node",
+      "args": ["server.mjs"],
+      "cwd": ".",
+      "env_vars": [
+        "ORCHESTER_CONFIG",
+        "ORCHESTER_DEEPSEEK_KEY",
+        "ORCHESTER_ANTHROPIC_KEY",
+        "ORCHESTER_GEMINI_KEY",
+        "ORCHESTER_OPENAI_KEY",
+        "ORCHESTER_KIMI_KEY",
+        "ORCHESTER_KEY_1",
+        "ORCHESTER_KEY_2",
+        "ORCHESTER_KEY_3",
+        "ORCHESTER_KEY_4"
+      ],
+      "tools": {
+        "delegate": {
+          "approval_mode": "prompt"
+        }
+      }
+    }
+  }
+}
