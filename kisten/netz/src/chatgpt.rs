@@ -26,11 +26,13 @@ use std::{
 };
 use ApiErrorCode::{Unavailable, ValidationFailed};
 
+#[cfg(feature = "static-files")]
+pub(crate) mod gateway;
 pub mod worker;
 
 const GRANTS: &str = "chatgpt-models.json";
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Model {
     id: String,
     provider: String,
@@ -53,6 +55,8 @@ struct Grant {
     role: String,
     max_tokens: u32,
     timeout_ms: u32,
+    #[serde(default)]
+    picker: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -65,6 +69,7 @@ pub(crate) struct Settings {
 #[derive(Serialize)]
 pub(crate) struct Catalog {
     schema_version: u8,
+    gateway_running: bool,
     models: Vec<Model>,
     #[serde(flatten)]
     settings: Settings,
@@ -194,10 +199,11 @@ fn load(home: &Path, update: Option<Settings>) -> Result<Catalog, ApiErrorCode> 
             return Err(ApiErrorCode::Conflict);
         }
         if !input.valid()
-            || input
-                .collaborators
-                .iter()
-                .any(|c| !models.iter().any(|m| m.id == c.id))
+            || input.collaborators.iter().any(|c| {
+                !models
+                    .iter()
+                    .any(|m| m.id == c.id && (!c.picker || m.protocol == "responses"))
+            })
         {
             return Err(ValidationFailed);
         }
@@ -215,6 +221,7 @@ fn load(home: &Path, update: Option<Settings>) -> Result<Catalog, ApiErrorCode> 
     }
     Ok(Catalog {
         schema_version: 1,
+        gateway_running: false,
         models,
         settings,
     })
@@ -224,10 +231,13 @@ type Response = Result<(HeaderMap, Json<Catalog>), ApiErrorResponse>;
 async fn handle(ctx: ServerContext, headers: HeaderMap, update: Option<Settings>) -> Response {
     let err = |code| api_error_response(code, request_id_from_headers(&headers));
     let paths = ctx.paths().cloned().ok_or_else(|| err(Unavailable))?;
-    let result = tokio::task::spawn_blocking(move || load(paths.home(), update))
+    let mut result = tokio::task::spawn_blocking(move || load(paths.home(), update))
         .await
         .map_err(|_| err(ApiErrorCode::Internal))?
         .map_err(err)?;
+    result.gateway_running = ctx
+        .codex_gateway_running
+        .load(std::sync::atomic::Ordering::Acquire);
     Ok((no_store_headers(), Json(result)))
 }
 pub(crate) async fn get(State(ctx): State<ServerContext>, headers: HeaderMap) -> Response {

@@ -28,6 +28,7 @@ pub struct ServerContext {
     registry: Arc<RwLock<Registry>>,
     plugin_mutation: Arc<tokio::sync::Mutex<()>>,
     pub(crate) scheduler_started: Arc<AtomicBool>,
+    pub(crate) codex_gateway_running: Arc<AtomicBool>,
     pub(crate) scheduler_owner: Arc<String>,
     agent_status: Arc<AgentRuntimeStatusStore>,
     agent_process_source: Arc<dyn AgentProcessSource>,
@@ -67,6 +68,7 @@ impl ServerContext {
             registry: Arc::new(RwLock::new((*registry).clone())),
             plugin_mutation: Arc::new(tokio::sync::Mutex::new(())),
             scheduler_started: Arc::new(AtomicBool::new(false)),
+            codex_gateway_running: Arc::new(AtomicBool::new(false)),
             scheduler_owner: Arc::new(
                 crate::schedule_store::identifier().expect("local scheduler identifier"),
             ),

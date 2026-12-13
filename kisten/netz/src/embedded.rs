@@ -55,6 +55,7 @@ impl EmbeddedServer {
         let address = listener.local_addr()?;
         let origin = format!("http://{address}");
         let control = ServerControl::new();
+        let gateway_home = paths.home().to_owned();
         let context = ServerContext::new(Some(paths), control.clone());
         let mut random = [0; 32];
         getrandom::fill(&mut random)
@@ -79,6 +80,12 @@ impl EmbeddedServer {
         control.start().map_err(|error| {
             io::Error::other(format!("Failed to start desktop server: {error:?}"))
         })?;
+        if crate::chatgpt::gateway::start(&gateway_home, &context)
+            .await
+            .is_err()
+        {
+            eprintln!("Orchester: local Codex model gateway unavailable");
+        }
         context.start_agent_process_monitor();
         context.start_scheduler();
         let shutdown = control.subscribe_shutdown();
