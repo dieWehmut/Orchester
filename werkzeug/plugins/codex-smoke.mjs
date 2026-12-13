@@ -48,7 +48,7 @@ async function host(t, env, cleanup) {
     }
   }
   const info = await rpc('initialize', {
-    clientInfo: { name: 'orchester_smoke', version: '0.1.0' }, capabilities: { experimentalApi: true },
+    clientInfo: { name: 'orchester_smoke', version: '0.2.0' }, capabilities: { experimentalApi: true },
   });
   t.diagnostic(info.userAgent);
   send({ method: 'initialized' });
