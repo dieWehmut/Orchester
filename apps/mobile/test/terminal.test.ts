@@ -157,6 +157,21 @@ it("waits for ready, forwards actual input/control sequences and sends fitted di
   expect(f.urls[0]).not.toContain("Bearer");
 });
 
+it.each([{ workspace: "/elsewhere" }, { project_id: "elsewhere" }])(
+  "refuses input when ready changes the attached project %o", async (change) => {
+    const f = fixture();
+    f.remote.attach(first);
+    await flush();
+    const socket = f.sockets[0]!;
+    socket.receive({ type: "ready", terminal: { ...first, ...change } });
+    await flush();
+    expect(f.remote.connection.value).toBe("disconnected");
+    expect(f.remote.input("pwd\r")).toBe(false);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(socket.close).toHaveBeenCalledOnce();
+  },
+);
+
 it("reconnects with the rendered cursor and ignores replayed output sequences", async () => {
   const f = fixture();
   f.remote.attach(first);

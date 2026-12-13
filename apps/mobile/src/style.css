@@ -693,7 +693,21 @@ details[open] summary::before {
 .project-device {
   margin-bottom: 28px;
 }
-.project-terminal { margin-top: 10px; }
+.project-terminal-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.project-terminal-actions button {
+  flex: 1;
+  padding: 10px 6px;
+  gap: 4px;
+  font-size: 14px;
+}
+.project-terminal-actions svg {
+  width: 18px;
+  height: 18px;
+}
 .terminal-shell .page-content {
   height: var(--terminal-viewport, 100dvh);
   min-height: 0;

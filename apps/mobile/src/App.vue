@@ -93,12 +93,14 @@ const shownHosts = computed(() =>
 const selectedHost = shallowRef<RemoteHost | null>(null),
   selectedProject = ref<Project | null>(null);
 const recentTerminals = new Map<string, string>();
+const startNewTerminal = ref(false);
 const terminalKey = computed(
   () => `${selectedHost.value?.address}\0${selectedProject.value?.id}`,
 );
-function openTerminal(host: RemoteHost, project: Project) {
+function openTerminal(host: RemoteHost, project: Project, startNew = false) {
   selectedHost.value = host;
   selectedProject.value = project;
+  startNewTerminal.value = startNew;
   openPage("terminal");
 }
 const outputControl = shallowRef<RemoteHost["control"] | null>(null);
@@ -535,13 +537,22 @@ watch(screen, async () => {
               >
                 打开 Agent 栏
               </button>
-              <button
-                class="tonal-button full-button project-terminal"
-                :disabled="!usable(host)"
-                @click="openTerminal(host, project)"
-              >
-                <AppIcon name="terminal" />进入终端
-              </button>
+              <div class="project-terminal-actions">
+                <button
+                  class="tonal-button project-terminal"
+                  :disabled="!usable(host)"
+                  @click="openTerminal(host, project)"
+                >
+                  <AppIcon name="terminal" />进入终端
+                </button>
+                <button
+                  class="tonal-button project-terminal-new"
+                  :disabled="!usable(host)"
+                  @click="openTerminal(host, project, true)"
+                >
+                  <AppIcon name="task" />新建终端
+                </button>
+              </div>
             </article>
           </div>
           <p v-if="!host.control.projects.value.length" class="panel hint">
@@ -591,6 +602,7 @@ watch(screen, async () => {
         :key="terminalKey"
         :host="selectedHost"
         :project="selectedProject"
+        :start-new="startNewTerminal"
         :theme="themes.find((item) => item.id === theme)!"
         v-bind="
           recentTerminals.has(terminalKey)

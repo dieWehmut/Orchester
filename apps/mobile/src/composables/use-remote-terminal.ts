@@ -141,8 +141,13 @@ export function useRemoteTerminal(options: TerminalOptions) {
               return;
             if (packet.type === "ready") {
               const row = packet.terminal as TerminalSession;
-              if (!row || row.id !== current.id)
-                throw new Error("终端会话不匹配");
+              if (!row || row.id !== current.id ||
+                  row.project_id !== current.project_id || row.workspace !== current.workspace) {
+                releaseSocket();
+                connection.value = "disconnected";
+                error.value = "终端会话与所选项目不匹配，请返回项目页重新选择";
+                return;
+              }
               terminal.value = row;
               clearTimeout(openTimer);
               connection.value = "connected";
@@ -260,17 +265,19 @@ export function useRemoteTerminal(options: TerminalOptions) {
     }
   }
 
-  function input(data: string) {
-    if (!canInput.value || !data) return;
+  function input(data: string): boolean {
+    if (!canInput.value || !data) return false;
     if (
       encoder.encode(data).byteLength > 8192 ||
       encoder.encode(JSON.stringify({ type: "input", data })).byteLength >
         16 * 1024
     ) {
       error.value = "一次输入过长，请分段粘贴（每次最多 8 KiB）";
-      return;
+      return false;
     }
-    if (send({ type: "input", data })) error.value = "";
+    if (!send({ type: "input", data })) return false;
+    error.value = "";
+    return true;
   }
 
   function resize(cols: number, rows: number) {

@@ -23,12 +23,14 @@ import {
 } from "../terminal";
 import AppIcon from "./AppIcon.vue";
 import BottomPicker, { type PickerOption } from "./BottomPicker.vue";
+import TerminalCommand from "./TerminalCommand.vue";
 
 const props = defineProps<{
   host: RemoteHost;
   project: Project;
   theme: AppearanceTheme;
   previousId?: string;
+  startNew?: boolean;
 }>();
 const emit = defineEmits<{ selected: [id: string] }>();
 const surface = ref<HTMLElement>();
@@ -103,7 +105,10 @@ function viewportChanged() {
   );
   scheduleFit();
 }
-async function refresh(choose = false) {
+function belongsToProject(row: TerminalSession) {
+  return row.project_id === props.project.id && row.workspace === props.project.path;
+}
+async function refresh() {
   const current = ++revision;
   loading.value = true;
   pageError.value = "";
@@ -112,10 +117,11 @@ async function refresh(choose = false) {
       terminals: TerminalSession[];
     }>("/terminals");
     if (disposed || current !== revision) return;
-    sessions.value = result.terminals.filter(
-      (row) => row.project_id === props.project.id,
-    );
-    if (choose) {
+    sessions.value = result.terminals.filter(belongsToProject);
+    if (props.startNew) {
+      // Never attach to an existing shell when the user requested a fresh one.
+      await create();
+    } else {
       const existing =
         sessions.value.find((row) => row.id === props.previousId) ??
         sessions.value.find((row) => row.state === "running") ??
@@ -153,6 +159,7 @@ async function create() {
       },
     );
     if (disposed) return;
+    if (!belongsToProject(row)) throw new Error("电脑返回的终端与所选项目不匹配，请刷新项目");
     sessions.value = [row, ...sessions.value];
     select(row.id);
   } catch (reason) {
@@ -209,7 +216,7 @@ onMounted(async () => {
   window.addEventListener("resize", viewportChanged);
   viewportChanged();
   await nextTick();
-  await refresh(true);
+  await refresh();
 });
 onBeforeUnmount(() => {
   disposed = true;
@@ -234,7 +241,7 @@ onBeforeUnmount(() => {
     <div class="terminal-context">
       <div class="terminal-context-copy">
         <strong>{{ host.name }} · {{ project.name }}</strong
-        ><small>{{ project.path }}</small>
+        ><small>{{ terminal?.workspace ?? project.path }}</small>
       </div>
       <span
         class="terminal-connection"
@@ -257,7 +264,7 @@ onBeforeUnmount(() => {
       />
       <button
         class="tonal-button terminal-new"
-        :disabled="busy || loading || !hostConnected"
+        :disabled="busy || loading || closing || !hostConnected"
         @click="create"
       >
         <AppIcon name="task" />{{ busy ? "正在创建…" : "新建终端" }}
@@ -312,10 +319,16 @@ onBeforeUnmount(() => {
       <div ref="surface" class="terminal-surface" aria-label="电脑终端" />
       <div v-if="!terminal" class="terminal-empty">
         <AppIcon name="terminal" />
-        <p>{{ loading ? "正在读取终端会话…" : "打开这个项目的电脑终端" }}</p>
+        <p>{{ busy ? "正在创建终端…" : loading ? "正在读取终端会话…" : "打开这个项目的电脑终端" }}</p>
         <small>可以运行命令、使用交互工具；返回后可重新连接。</small>
       </div>
     </div>
+    <TerminalCommand
+      v-if="terminal?.state === 'running'"
+      :key="terminal.id"
+      :disabled="!canInput || busy || confirmClose"
+      :send="remote.input"
+    />
     <div class="terminal-shortcuts" aria-label="终端快捷键">
       <button
         v-for="item in TERMINAL_KEYS"
@@ -445,6 +458,7 @@ onBeforeUnmount(() => {
 }
 .terminal-compact .terminal-context,
 .terminal-compact .terminal-footer,
+.terminal-compact .terminal-command:focus-within + .terminal-shortcuts,
 .terminal-compact .terminal-return-note {
   display: none;
 }

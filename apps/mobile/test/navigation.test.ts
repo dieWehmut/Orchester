@@ -18,6 +18,7 @@ let requests: { path: string; method: string }[];
 let held: Map<string, Promise<void>>;
 let sockets: FixtureSocket[];
 const terminal: TerminalSession = { id: "term-1", project_id: project.id, workspace: project.path, shell: "/bin/bash", cols: 80, rows: 24, state: "running", created_at: 0, exit_code: null };
+const fresh = { ...terminal, id: "term-2" };
 class FixtureSocket {
   readyState = 1;
   sent: string[] = [];
@@ -28,7 +29,7 @@ class FixtureSocket {
   constructor(readonly url: string) { sockets.push(this); }
   send(value: string) { this.sent.push(value); }
   close() { this.readyState = 3; }
-  ready() { this.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "ready", terminal }) })); }
+  ready(row = terminal) { this.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "ready", terminal: row }) })); }
 }
 
 // Only browser history, network and absent jsdom layout APIs are fixtures.
@@ -83,8 +84,13 @@ beforeEach(async () => {
     else if (path === "/runs") data = { runs: [run] };
     else if (path === `/runs/${run.id}/events`) data = { events: [], next_cursor: 0, state: run.state };
     else if (path === "/folders") data = { path: "/work", parent_path: "/", roots: ["/work"], entries: [{ name: "web", path: project.path, type: "directory" }], next_offset: null };
+    else if (path === "/terminals" && method === "POST") {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ project_id: project.id });
+      data = fresh;
+    }
     else if (path === "/terminals") data = { terminals: [terminal] };
-    else if (path === `/terminals/${terminal.id}/ticket`) data = { ticket: "fixture-ticket", expires_at: Date.now() + 10_000, ws_path: `/remote/v1/terminals/${terminal.id}/ws?ticket=fixture-ticket` };
+    else if ([terminal, fresh].some(row => path === `/terminals/${row.id}/ticket`))
+      data = { ticket: "fixture-ticket", expires_at: Date.now() + 10_000, ws_path: `/remote/v1${path.replace("/ticket", "/ws")}?ticket=fixture-ticket` };
     else throw new Error(`Unexpected fixture request: ${method} ${path}`);
     return new Response(JSON.stringify(data), { status: 200 });
   }));
@@ -320,6 +326,75 @@ it("late panel and output requests cannot navigate to tasks or restore output af
   await releaseOutput();
   expect(title()).toBe("设置");
   expect(index).toBe(0);
+});
+
+function editLine(value: string) {
+  const input = root.querySelector<HTMLInputElement>(".terminal-command input")!;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  return input;
+}
+
+it("creates a fresh project PTY without attaching to a previous shell and sends a line only once", async () => {
+  await mount(true);
+  await click("项目", ".bottom-navigation button");
+  await click("新建终端", ".project-terminal-new");
+  expect(requests.filter(r => r.method === "POST" && r.path === "/terminals")).toHaveLength(1);
+  expect(sockets).toHaveLength(1);
+  const socket = sockets[0]!;
+  expect(socket.url).toContain(fresh.id);
+  expect(root.querySelector<HTMLInputElement>(".terminal-command input")!.disabled).toBe(true);
+  socket.ready(fresh);
+  await settle();
+  const line = "  printf '你好' ";
+  const input = editLine(line);
+  await nextTick();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+  expect(input.value).toBe(line);
+  await click("发送", ".terminal-command button");
+  expect(input.value).toBe("");
+  editLine("pwd").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await nextTick();
+  expect(socket.sent.map(data => JSON.parse(data)).filter(p => p.type === "input")).toEqual([
+    { type: "input", data: line + "\r" }, { type: "input", data: "pwd\r" },
+  ]);
+  expect(requests.some(r => r.method === "POST" && r.path === "/runs")).toBe(false);
+});
+
+it("keeps rejected drafts local and discards them on session change", async () => {
+  await mount(true);
+  await click("项目", ".bottom-navigation button");
+  await click("进入终端");
+  const socket = sockets[0]!;
+  socket.ready();
+  await settle();
+  const input = editLine("pwd");
+  const paste = new Event("paste", { cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "one\ntwo" } });
+  input.dispatchEvent(paste);
+  await nextTick();
+  expect(paste.defaultPrevented).toBe(true);
+  expect(button("发送", ".terminal-command button").disabled).toBe(true);
+  const long = "x".repeat(8192);
+  editLine(long);
+  await nextTick();
+  await click("发送", ".terminal-command button");
+  expect(input.value).toBe(long);
+  expect(root.querySelector(".terminal-error")?.textContent).toContain("8 KiB");
+  expect(socket.sent.some(data => JSON.parse(data).type === "input")).toBe(false);
+  await click("新建终端", ".terminal-new");
+  expect(root.querySelector<HTMLInputElement>(".terminal-command input")!.value).toBe("");
+});
+
+it("does not start a shell if the project was left during terminal discovery", async () => {
+  await mount(true);
+  const release = hold("GET /terminals");
+  await click("项目", ".bottom-navigation button");
+  await click("新建终端", ".project-terminal-new");
+  await headerBack();
+  await release();
+  expect(sockets).toHaveLength(0);
+  expect(requests.some(r => r.method === "POST" && r.path === "/terminals")).toBe(false);
 });
 
 it.each(["native", "header"])("%s Back detaches terminal input while preserving its running session and original project tab", async (method) => {
