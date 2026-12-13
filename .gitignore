@@ -65,6 +65,9 @@ docs/local
 !/docs/README.en.md
 !/npm/cli/README.md
 !/docs/PLAN-FRONTENDS.md
+!/docs/orchester-plugin.md
+!/plugins/orchester/skills/delegate/SKILL.md
+/plugins/orchester/providers.json
 !/apps/README.md
 !/apps/mobile/README.md
 !/werkzeug/mobile/README.md

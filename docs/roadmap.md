@@ -39,6 +39,16 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 ### 第一版插件
 
+**2026-12-13 · v0.1.0**　[安装与配置](orchester-plugin.md) · [本机 MCP 服务](../plugins/orchester/server.mjs) · [Codex 主机验收](../werkzeug/plugins/codex-smoke.mjs)
+
+Windows ChatGPT 自带 Codex 0.177.4 和 WSL Ubuntu 22.04 的 Codex 0.177.4 分别通过 10 项配置、传输与工具测试，以及 1 项安装后集成测试。两个回环服务在同一个临时线程中分别处理 Chat Completions 与 Messages 请求。A 接收 1 次，B 首次返回 503 后由测试单独重试，共接收 2 次。已检查双方材料和凭据隔离、A 的结果保持不变、宿主配置未改写。Windows 实际用户环境另验了插件启用、技能发现、5 个工具和两个本地模拟结果。验证未发起官方模型轮次或第三方付费请求。桌面聊天界面中的两轮主请求、真实服务计费、Work、普通 Chat 和远程 WSL 委派仍待验收。
+
+在仓库根目录用 Node.js 24 运行测试。集成测试使用临时 Codex 目录和临时密钥，可以用环境变量 `CODEX_BIN` 指定原生可执行文件。
+
+```sh
+node --test plugins/orchester/test/*.test.mjs werkzeug/plugins/codex-smoke.mjs
+```
+
 | 入口 | 计划与验收边界 |
 | --- | --- |
 | Windows ChatGPT → Codex | 优先交付个人插件，包含操作说明和本机 MCP 服务。工具只支持列出已配置的协作者、提交一次委派、查进度、取结果和取消。先用本地模拟服务通过一次只读审稿，在原聊天里展示来源，移除插件后原聊天仍可独立使用 |
@@ -53,7 +63,7 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 ### 委派与隔离
 
-参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下端到端流程尚待交付。
+参考 DeepSeek Harness 的[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md)和[按名称委派任务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/subagent/subagent/README.md)。现有 [CLI 适配器](../kisten/adapter/src/lib.rs)和[模型配置解析](../kisten/laufzeit/src/harness/config/provider.rs)提供两类入口。以下列出完整目标。第一版已支持基于本机配置的只读文本委派，图形化配置和真实账户验收留待后续。
 
 1. **保留主会话。** 通过本机官方客户端建立或恢复受管线程。只记录客户端类型、线程标识和可用能力。官方登录由客户端维护，禁止提取登录令牌、替换全局默认模型或把第三方请求计入官方账号。每家协作者用各自的本地凭据或独立登录的 CLI，分别显示用量来源。
 2. **选择协作者。** 在本地 GUI 和桌面端分别设置角色、Provider、模型、预算和允许读取的材料。提交时冻结本次任务的配置，支持同名模型来自不同 Provider。优先复用已有的 Responses 和 Anthropic 传输，明确显示尚未支持的协议。子任务默认只读，不继承终端、文件写入、审批和继续委派权。
