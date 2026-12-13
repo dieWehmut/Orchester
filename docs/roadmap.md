@@ -37,6 +37,12 @@ Orchester 负责人与多个 Agent 的实时协作、输入、审批和交付物
 
 用户留在 **Windows 官方 ChatGPT 桌面应用**，用已登录的账号进入本机 Codex 会话。在同一窗口里，用户请 Orchester 把一节材料交给作者，再请另一家模型审稿，最后由原会话展示两份带来源的结果。用户也可以只请一名协作者提供第二意见。协作者由插件按需调用。需要更换 Codex 主模型时，用户可单独授权 Responses 模型并切换提供商。官方登录和 OpenAI 地址保持原样。
 
+### 桌面版 0.1.12 与插件 0.3.0
+
+**2026-12-13**　[混合选择器](orchester-plugin.md) · [桌面输入栏](../apps/web/src/components/run/CodexChooser.vue) · [插件卡片](../plugins/orchester/model-picker.html)
+
+Orchester 输入栏每两秒刷新授权，插件卡片在可见时每三秒刷新。两个入口按提供商核对所选模型，在新的只读本机会话中保存选择。保留官方原生菜单及默认提供商。Windows 隔离配置实测撤销和恢复授权后，打开的菜单自动更新。使用官方 Codex 0.177.4 的独立进程重新读取会话时，模型与提供商一致。已验证插件可见性、工具返回和 HTML 资源。未验证官方聊天画面内的卡片渲染、跳转后的界面状态或真实第三方计费。
+
 ### 桌面版 0.1.11 与插件 0.2.0
 
 **2026-12-13**　[模型选择与授权](orchester-plugin.md) · [独立提供商注册](../werkzeug/plugins/connect-codex.mjs) · [切换与卸载验证](../werkzeug/plugins/provider-smoke.mjs)
