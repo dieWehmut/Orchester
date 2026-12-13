@@ -1,4 +1,6 @@
 import { lookup } from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
 import { BlockList, isIP } from 'node:net';
 
 // Exclude special-use IPv4 ranges and allow only global unicast IPv6.
@@ -21,14 +23,52 @@ export function isPublic(address) {
 }
 
 // Resolve inside the connection's lookup hook so the checked address is the one dialed.
-export function publicLookup(host, options, callback) {
+function publicLookup(host, options, callback) {
   lookup(host, { all: true }, (error, addresses) => {
     if (error) return callback(error);
     if (!addresses.length || addresses.some(({ address }) => !isPublic(address))) {
-      return callback(new Error('unsafe_address'));
+      return callback(new ProviderError('unsafe_address'));
     }
     const selected = addresses.find(a => a.family === 4) ?? addresses[0];
     if (options.all) callback(null, [selected]);
     else callback(null, selected.address, selected.family);
+  });
+}
+
+// Only fixed local codes and numeric HTTP statuses may reach the MCP client.
+export class ProviderError extends Error {}
+
+export function post(endpoint, headers, body, signal) {
+  const url = new URL(endpoint);
+  const transport = url.protocol === 'https:' ? https : http;
+  const payload = Buffer.from(JSON.stringify(body));
+  return new Promise((resolve, reject) => {
+    const req = transport.request(url, {
+      method: 'POST', signal, agent: false, lookup: publicLookup, rejectUnauthorized: true,
+      headers: { 'content-type': 'application/json', 'content-length': payload.length, ...headers },
+    }, res => {
+      res.on('error', reject);
+      if (res.statusCode !== 200) {
+        const code = res.statusCode >= 300 && res.statusCode < 400
+          ? 'redirect_refused' : 'provider_http_' + res.statusCode;
+        reject(new ProviderError(code));
+        res.destroy();
+        return;
+      }
+      let size = 0;
+      const chunks = [];
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 256 * 1024) {
+          reject(new ProviderError('response_too_large'));
+          res.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    });
+    req.on('error', reject);
+    req.end(payload);
   });
 }
