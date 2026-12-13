@@ -150,7 +150,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-it.each(["主题", "电脑设备", "关于 Orchester"])("native Back returns from settings %s to its parent tab", async (page) => {
+it.each(["主题", "电脑配对", "关于 Orchester"])("native Back returns from settings %s to its parent tab", async (page) => {
   await mount();
   await click("设置", ".bottom-navigation button");
   await click(page, ".list-row");
@@ -181,7 +181,7 @@ it.each(["控制台", "项目"])("device navigation remembers its %s parent", as
   await mount();
   await click(parent, ".bottom-navigation button");
   await click("连接电脑");
-  expect(title()).toBe("电脑设备");
+  expect(title()).toBe("电脑配对");
   expect(index).toBe(1);
   await nativeBack();
   expect(title()).toBe(parent);

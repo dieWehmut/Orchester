@@ -43,7 +43,7 @@ const titles: Record<Screen, string> = {
   tasks: "任务",
   projects: "项目",
   settings: "设置",
-  devices: "电脑设备",
+  devices: "电脑配对",
   appearance: "主题",
   about: "关于",
   folders: "选择电脑目录",
@@ -572,8 +572,8 @@ watch(screen, async () => {
           <button class="list-row" @click="openPage('devices')">
             <span class="icon-disc secondary"><AppIcon name="computer" /></span
             ><span class="row-copy"
-              ><strong>电脑设备</strong
-              ><small>连接、配对与管理电脑</small></span
+              ><strong>电脑配对</strong
+              ><small>扫码或输入配对码，管理已配对电脑</small></span
             ><AppIcon name="chevron" /></button
           ><button class="list-row" @click="openPage('appearance')">
             <span class="icon-disc"><AppIcon name="palette" /></span

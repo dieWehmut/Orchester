@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
-import CompanionPanel from "../components/CompanionPanel.vue";
+import CompanionPanel, { type PairingScan } from "../components/CompanionPanel.vue";
 type Device = { name: string; address: string };
 defineProps<{
   devices: Device[];
@@ -14,8 +15,58 @@ const code = defineModel<string>("code", { required: true });
 const name = defineModel<string>("name", { required: true });
 defineEmits<{ connect: [device?: Device]; forget: [device: Device] }>();
 
+const codeVisible = ref(false);
+const scanned = ref<{ address: string; expiresAt: number } | null>(null);
+
+// The scan is a draft until the user presses connect. Set the target first so
+// the address input handler cannot wipe the freshly scanned code.
+function applyScan(scan: PairingScan) {
+  codeVisible.value = false;
+  address.value = scan.address;
+  code.value = scan.code;
+  scanned.value = { address: scan.address, expiresAt: scan.expiresAt };
+}
+
+// Manual edits arrive as input events. Programmatic target changes (scan,
+// saved-host selection) never fire them and are handled where they happen.
+function onAddressInput() {
+  code.value = "";
+  scanned.value = null;
+}
+watch(code, () => {
+  if (!code.value) codeVisible.value = false;
+});
+
+// Leaving the app (window blur or backgrounding) hides the code again.
+// Moving focus inside the page, for example onto the eye button, keeps it.
+function hideCode() {
+  codeVisible.value = false;
+}
+function onVisibility() {
+  if (document.hidden) hideCode();
+}
+onMounted(() => {
+  window.addEventListener("blur", hideCode);
+  document.addEventListener("visibilitychange", onVisibility);
+});
+onUnmounted(() => {
+  codeVisible.value = false;
+  window.removeEventListener("blur", hideCode);
+  document.removeEventListener("visibilitychange", onVisibility);
+});
+
+function scannedExpiry() {
+  const expiresAt = scanned.value?.expiresAt;
+  if (!expiresAt || !Number.isFinite(expiresAt)) return "";
+  return new Date(expiresAt).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function selectHost(next: string) {
   code.value = "";
+  scanned.value = null;
   address.value = next;
 }
 </script>
@@ -48,7 +99,7 @@ function selectHost(next: string) {
     <label
       >电脑 IP 或地址<input
         v-model="address"
-        @input="code = ''"
+        @input="onAddressInput"
         placeholder="192.168.1.20:7337"
         required
         autocomplete="off"
@@ -56,22 +107,51 @@ function selectHost(next: string) {
         spellcheck="false"
         inputmode="url" />
     </label>
-    <CompanionPanel discovery :hint="address" :disabled="busy" @select="selectHost" />
+    <CompanionPanel
+      discovery
+      scan
+      :hint="address"
+      :disabled="busy"
+      @select="selectHost"
+      @scanned="applyScan"
+    />
     <label
       >手机名称<input
         v-model="name"
         maxlength="64"
         required
         autocomplete="nickname" /></label
-    ><label
-      >电脑配对码<input
-        v-model="code"
-        placeholder="电脑显示的配对码"
-        type="password"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck="false" /></label
-    ><button class="primary-button full-width" :disabled="busy">
+    >
+    <div class="code-field">
+      <label for="pairing-code">电脑配对码</label>
+      <div class="code-input">
+        <input
+          id="pairing-code"
+          v-model="code"
+          placeholder="电脑显示的配对码"
+          :type="codeVisible ? 'text' : 'password'"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+        <button
+          type="button"
+          class="code-toggle"
+          :aria-label="codeVisible ? '隐藏配对码' : '显示配对码'"
+          :aria-pressed="codeVisible"
+          aria-controls="pairing-code"
+          @click="codeVisible = !codeVisible"
+        >
+          <AppIcon :name="codeVisible ? 'eye-off' : 'eye'" />
+        </button>
+      </div>
+    </div>
+    <p v-if="scanned" class="hint scan-confirm" role="status">
+      已读取二维码，请确认电脑地址 <strong>{{ scanned.address }}</strong
+      ><template v-if="scannedExpiry()">，配对码 {{ scannedExpiry() }} 前有效</template
+      >。点击「配对并连接」才会提交；若已在电脑上撤销或过期，请重新扫码。
+    </p>
+    <button class="primary-button full-width" :disabled="busy">
       {{ connectionStatus === "connecting" ? "正在连接…" : "配对并连接" }}
     </button>
   </form>
@@ -83,3 +163,43 @@ function selectHost(next: string) {
     }}请在可信局域网或 VPN 内连接。
   </p>
 </template>
+
+<style scoped>
+.code-field {
+  margin-bottom: 24px;
+}
+.code-field label {
+  margin-bottom: 0;
+}
+.code-input {
+  position: relative;
+}
+.code-input input {
+  padding-right: 60px;
+}
+.code-toggle {
+  position: absolute;
+  top: 10px;
+  right: 2px;
+  bottom: 0;
+  min-height: 48px;
+  width: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  color: var(--muted);
+}
+.code-toggle[aria-pressed="true"] {
+  color: var(--primary);
+}
+.scan-confirm {
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+.scan-confirm strong {
+  color: var(--text);
+}
+</style>

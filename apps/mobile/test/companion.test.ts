@@ -7,6 +7,7 @@ const native = vi.hoisted(() => ({
   getPlatform: vi.fn(),
   find: vi.fn(),
   checkUpdate: vi.fn(),
+  scanPairing: vi.fn(),
   get: vi.fn(),
   request: vi.fn(),
 }));
@@ -14,7 +15,7 @@ vi.mock("@capacitor/core", () => ({
   Capacitor: native,
   CapacitorHttp: { request: native.request },
   registerPlugin: (name: string) => {
-    if (name === "Companion") return { find: native.find, checkUpdate: native.checkUpdate };
+    if (name === "Companion") return { find: native.find, checkUpdate: native.checkUpdate, scanPairing: native.scanPairing };
     if (name === "Credentials") return { get: native.get };
     throw new Error(`Unexpected plugin ${name}`);
   },
@@ -28,6 +29,7 @@ beforeEach(async () => {
   native.isNativePlatform.mockReturnValue(true);
   native.getPlatform.mockReturnValue("android");
   native.find.mockResolvedValue({ devices: [] });
+  native.scanPairing.mockRejectedValue(new Error("cancelled"));
   native.get.mockResolvedValue({ value: null });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -69,9 +71,10 @@ it.each(["web", "ios"])("hides native Android controls on %s", async (platform) 
   native.getPlatform.mockReturnValue(platform);
   await click("设置");
   expect(root.textContent).not.toContain("检查更新");
-  await click("电脑设备");
+  await click("电脑配对");
   expect(root.textContent).not.toContain("检查更新");
   expect(root.textContent).not.toContain("刷新设备");
+  expect(root.textContent).not.toContain("扫码配对");
   expect(native.find).not.toHaveBeenCalled();
 });
 
@@ -133,7 +136,7 @@ it("rediscovers on each visit without sharing a draft or accepting a previous pa
   fill(fields().address, "work-pc");
   fill(fields().code, "123456");
   await click("设置");
-  await click("电脑设备");
+  await click("电脑配对");
   finish();
   await nextTick();
   await nextTick();
@@ -149,7 +152,7 @@ it.each(["192.168.1.20", "http://192.168.1.20:9000", "100.64.1.9", "work-pc"])(
   "uses %s as a hint only on refresh and never submits the form",
   async (hint) => {
     await click("设置");
-    await click("电脑设备");
+    await click("电脑配对");
     const { address, code } = fields();
     fill(address, ` ${hint} `);
     fill(code, "123456");
