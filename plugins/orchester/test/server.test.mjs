@@ -64,6 +64,7 @@ async function client(t, collaborators, keys = {}) {
     assert.fail('job did not finish');
   }
 
+  assert.equal((await rpc('server/discover', {})).error.code, -32601);
   const init = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(init.result.protocolVersion, '2025-11-25');
   assert.deepEqual(init.result.capabilities, { tools: {} });
@@ -247,6 +248,9 @@ test('no redirects, key echoes, raw errors or unbounded provider responses', asy
   const a = await endpoint(t, 'A', 'openai');
   const b = await endpoint(t, 'B', 'anthropic');
   const { call, result } = await client(t, { a: a.config, b: b.config }, { ORCHESTER_A_KEY: keys.ORCHESTER_A_KEY });
+  const inventory = await call('list_collaborators');
+  assert.deepEqual(inventory.collaborators.map(c => c.keyConfigured), [true, false]);
+  assert.equal(a.count() + b.count(), 0);
   const missing = await call('delegate', { ...request, alias: 'b' });
   assert.equal((await result(missing.jobId)).error, 'missing_or_invalid_key');
   const reply = content => JSON.stringify({ choices: [{ message: { content } }] });

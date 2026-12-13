@@ -40,10 +40,20 @@ function parseReply(raw, anthropic, key) {
   return { output, truncated, usage: { source, inputTokens, outputTokens } };
 }
 
+function readKey(apiKeyEnv) {
+  const key = process.env[apiKeyEnv];
+  return key && /^[!-~]{1,4096}$/.test(key) ? key : undefined;
+}
+
+export function describeCollaborator({ info, apiKeyEnv }) {
+  // Report only whether this process received a usable value. No outbound check.
+  return info.simulated ? info : { ...info, keyConfigured: Boolean(readKey(apiKeyEnv)) };
+}
+
 export async function runProvider({ info, endpoint, apiKeyEnv }, { task, material }, signal) {
   if (info.simulated) return simulate(info.alias, material, signal);
-  const key = process.env[apiKeyEnv];
-  if (!key || !/^[!-~]{1,4096}$/.test(key)) throw new ProviderError('missing_or_invalid_key');
+  const key = readKey(apiKeyEnv);
+  if (!key) throw new ProviderError('missing_or_invalid_key');
   const anthropic = info.protocol === 'anthropic';
   const headers = anthropic
     ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }

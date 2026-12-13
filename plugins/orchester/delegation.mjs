@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ProviderError } from './network.mjs';
-import { runProvider } from './providers.mjs';
+import { describeCollaborator, runProvider } from './providers.mjs';
 
 const maxConcurrent = 4;
 const maxJobs = 64;
@@ -20,7 +20,7 @@ function tool(name, description, properties, required = Object.keys(properties))
 
 const byId = { jobId: text(36, 'ID returned by delegate.') };
 export const tools = [
-  tool('list_collaborators', 'List local aliases, roles, destinations, models, limits and simulation flags.', {}),
+  tool('list_collaborators', 'List local aliases, roles, destinations, models, limits and simulation flags. keyConfigured checks local presence only.', {}),
   tool('delegate',
     'Start one read-only job. Confirm the destination and exact text with the user before sending. ' +
     'External calls may incur charges. Retry only the selected job by explicitly resubmitting its arguments.',
@@ -86,7 +86,7 @@ export function createDelegation(collaborators) {
     if (!tool || !valid(tool.inputSchema, args)) return { error: 'invalid_arguments' };
     if (!collaborators) return { error: 'invalid_config' };
     if (name === 'list_collaborators') {
-      return { collaborators: [...collaborators.values()].map(item => item.info), maxConcurrent, maxJobs };
+      return { collaborators: [...collaborators.values()].map(describeCollaborator), maxConcurrent, maxJobs };
     }
     if (name === 'delegate') return start(args);
     const job = jobs.get(args.jobId);

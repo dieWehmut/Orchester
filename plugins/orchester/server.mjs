@@ -41,6 +41,8 @@ function handle(line) {
       serverInfo: { name: 'orchester', version: '0.1.0' },
     });
   }
+  // Newer hosts probe for discovery before falling back to the initialize handshake.
+  if (method === 'server/discover') return error(id, -32601, 'Method not found');
   if (!version) return error(id, -32002, 'Server not initialized');
   if (method === 'tools/list') return reply({ tools });
   if (method !== 'tools/call') return error(id, -32601, 'Method not found');
