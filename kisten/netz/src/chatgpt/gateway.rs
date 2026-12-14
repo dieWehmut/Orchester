@@ -74,10 +74,22 @@ impl Gateway {
     }
 }
 
+fn catalog_display_name(display: &str, alias: &str) -> String {
+    let display = display.trim();
+    let alias = alias.trim();
+    if display.is_empty() {
+        alias.to_owned()
+    } else if alias.is_empty() || display.eq_ignore_ascii_case(alias) {
+        display.to_owned()
+    } else {
+        format!("{display} · {alias}")
+    }
+}
+
 async fn catalog(State(g): State<Gateway>, h: HeaderMap) -> Result<Response, StatusCode> {
     g.authorize(&h)?;
     let entries: Vec<_> = g.models().await?.iter().enumerate().map(|(i, (grant, m))| json!({
-        "slug":slug(grant),"display_name":format!("{} · {}",m.display_name,grant.alias),
+        "slug":slug(grant),"display_name":catalog_display_name(&m.display_name, &grant.alias),
         "description":format!("Orchester · {} · {}",m.provider_name,m.destination),
         "visibility":"list","supported_in_api":true,"priority":i+1,"shell_type":"shell_command",
         "supported_reasoning_levels":[],"base_instructions":"You are a coding assistant. Follow the user's instructions and the permissions of this environment.",

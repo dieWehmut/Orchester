@@ -144,3 +144,15 @@ async fn restricted_catalog_streaming_and_revocation() {
     );
     task.abort();
 }
+
+#[test]
+fn catalog_names_keep_distinct_aliases_but_never_echo_the_model() {
+    for name in ["Qwen4-Max", "deepseek-v4.1-flash"] {
+        assert_eq!(super::catalog_display_name(name, name), name);
+        assert_eq!(super::catalog_display_name(name, &name.to_uppercase()), name);
+    }
+    assert_eq!(super::catalog_display_name(" Qwen4-Max ", " Qwen4-Max"), "Qwen4-Max");
+    assert_eq!(super::catalog_display_name("Model", "Writer"), "Model · Writer");
+    assert_eq!(super::catalog_display_name("", "Writer"), "Writer");
+    assert_eq!(super::catalog_display_name("Model", "  "), "Model");
+}
