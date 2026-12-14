@@ -1,0 +1,18 @@
+[
+  {
+    "name": "manifest-test-audit",
+    "prompt": "只读检查（仅读取 werkzeug/frontend/stack-manifest.mjs 和 werkzeug/frontend/test/stack-manifest.test.mjs），核对配置漂移校验与测试覆盖，指出主要漏测或确认充分；只输出不超过100字的结论。"
+  },
+  {
+    "name": "doctor-test-audit",
+    "prompt": "只读检查（仅读取 werkzeug/frontend/doctor.mjs 和 werkzeug/frontend/test/doctor.test.mjs），核对参数解析、退出码与报告格式覆盖，指出首要补测点或确认充分；只输出不超过100字的结论。"
+  },
+  {
+    "name": "lan-version-audit",
+    "prompt": "只读检查（仅读取 werkzeug/mobile/lan/versions.mjs 和 werkzeug/mobile/lan/versions.test.mjs），核对版本比较、发布筛选与缓存超时测试覆盖，指出主要漏测或确认充分；只输出不超过100字的结论。"
+  },
+  {
+    "name": "remote-smoke-audit",
+    "prompt": "只读检查（仅读取 werkzeug/remote/smoke.py 和 werkzeug/remote/test_smoke.py），核对异常清理、设备吊销与令牌脱敏测试覆盖，指出主要漏测或确认充分；只输出不超过100字的结论。"
+  }
+]

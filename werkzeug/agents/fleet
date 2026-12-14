@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -eo pipefail
+# Non-interactive WSL sessions do not load nvm from .bashrc.
+if ! command -v codex >/dev/null || ! command -v node >/dev/null; then
+  if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
+    . "$HOME/.nvm/nvm.sh" --no-use
+    nvm use --silent default >/dev/null
+  fi
+fi
+exec node "$(dirname "$(readlink -f "$0")")/fleet.mjs" "$@"
