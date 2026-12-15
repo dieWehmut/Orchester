@@ -60,6 +60,35 @@ pub(crate) fn working_tree() -> Result<String, CliError> {
     Ok(format!("{summary}\n{patch}"))
 }
 
+pub(crate) fn paths(query: &str) -> Result<Vec<String>, CliError> {
+    let names = git(&[
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ])?;
+    let query = query.to_lowercase().replace('\\', "/");
+    let mut paths = names
+        .split('\0')
+        .filter(|path| {
+            !path.is_empty()
+                && !path.chars().any(char::is_control)
+                && path.to_lowercase().contains(&query)
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    paths.sort_by_cached_key(|path| {
+        let name = path.to_lowercase();
+        (!name.starts_with(&query), name.len(), name)
+    });
+    paths.dedup();
+    paths.truncate(100);
+    Ok(paths)
+}
+
 pub(crate) fn revision(reference: &str, base: bool) -> Result<String, CliError> {
     let commit = git(&[
         "rev-parse",

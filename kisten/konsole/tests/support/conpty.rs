@@ -37,6 +37,17 @@ impl ConPty {
         columns: i16,
         rows: i16,
     ) -> io::Result<Self> {
+        Self::spawn_with_args(application, &[], cwd, environment, columns, rows)
+    }
+
+    pub fn spawn_with_args(
+        application: &Path,
+        args: &[&str],
+        cwd: &Path,
+        environment: &[(OsString, OsString)],
+        columns: i16,
+        rows: i16,
+    ) -> io::Result<Self> {
         if columns <= 0 || rows <= 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -140,7 +151,7 @@ impl ConPty {
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = attribute_list;
         let application = wide_null(application.as_os_str());
-        let mut command_line = quoted_command_line(application_path(application.as_slice()));
+        let mut command_line = quoted_command_line(application_path(application.as_slice()), args);
         let cwd = wide_null(cwd.as_os_str());
         let environment = (!environment.is_empty()).then(|| environment_block(environment));
         let environment_pointer = environment
@@ -464,10 +475,17 @@ fn application_path(value: &[u16]) -> OsString {
     ))
 }
 
-fn quoted_command_line(application: OsString) -> Vec<u16> {
+fn quoted_command_line(application: OsString, args: &[&str]) -> Vec<u16> {
     let mut value = OsString::from("\"");
     value.push(application);
     value.push("\"");
+    for arg in args {
+        // Fixtures use simple flags and prompts, never raw shell syntax.
+        assert!(!arg.contains(['"', '\0']) && !arg.ends_with('\\'));
+        value.push(" \"");
+        value.push(arg);
+        value.push("\"");
+    }
     wide_null(&value)
 }
 

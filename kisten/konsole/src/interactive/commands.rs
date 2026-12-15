@@ -34,6 +34,7 @@ pub enum HomeAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionAction {
+    Mention,
     New,
     Clear,
     Transcript,
@@ -44,6 +45,7 @@ pub enum SessionAction {
 impl SessionAction {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Mention => "/mention",
             Self::New => "/new",
             Self::Clear => "/clear",
             Self::Transcript => "/transcript",
@@ -494,6 +496,10 @@ fn command_items(choices: &[AgentChoice]) -> Vec<CommandItem> {
         },
     ];
     for (action, description) in [
+        (
+            SessionAction::Mention,
+            "insert a workspace path at the caret",
+        ),
         (SessionAction::New, "start a new conversation"),
         (
             SessionAction::Clear,

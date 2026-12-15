@@ -58,6 +58,30 @@ impl Composer {
         self.text.starts_with('/') && !self.text.contains('\n')
     }
 
+    pub(crate) fn mention_query(&self) -> Option<&str> {
+        if self.text[self.cursor..].starts_with(|c: char| !c.is_whitespace()) {
+            return None;
+        }
+        self.text[..self.cursor]
+            .rsplit(char::is_whitespace)
+            .next()?
+            .strip_prefix('@')
+    }
+
+    pub(crate) fn insert_mention(&mut self, path: &str) {
+        if let Some(query) = self.mention_query() {
+            let start = self.cursor - query.len() - 1;
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+        }
+        let name = if path.contains([' ', '"']) {
+            format!("@\"{}\" ", path.replace('"', "\\\""))
+        } else {
+            format!("@{path} ")
+        };
+        self.insert(&name);
+    }
+
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
@@ -607,5 +631,15 @@ mod tests {
         assert!(editor.search_history(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
         assert_eq!(editor.text(), "二次测试");
         assert!(editor.search_label().is_none());
+    }
+
+    #[test]
+    fn mentions_replace_only_the_active_path_token() {
+        let mut input = Composer::from("请检查 @备注");
+        assert_eq!(input.mention_query(), Some("备注"));
+        input.insert_mention("src/备注 说明.md");
+        assert_eq!(input.text(), "请检查 @\"src/备注 说明.md\" ");
+        assert_eq!(Composer::from("name@example.com").mention_query(), None);
+        assert_eq!(Composer::from("@").mention_query(), Some(""));
     }
 }

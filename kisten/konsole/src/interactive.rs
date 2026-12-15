@@ -390,6 +390,7 @@ pub(crate) fn interrupts_turn(event: &TerminalEvent) -> bool {
 
 pub(crate) fn queues_draft(event: &TerminalEvent, input: &Composer) -> bool {
     !input.is_command_query()
+        && input.mention_query().is_none()
         && !input.text().trim().is_empty()
         && matches!(event, TerminalEvent::Key(key) if is_press(key) && key.code == KeyCode::Tab && key.modifiers.is_empty())
 }
@@ -562,6 +563,9 @@ pub(crate) fn handle_chat_input(
                 *command_selected = 0;
             }
         }
+        KeyCode::Tab if input.mention_query().is_some() => {
+            return Some(HomeAction::Session(SessionAction::Mention))
+        }
         _ => {
             if input.edit_key(key, width) {
                 *command_selected = 0;
@@ -616,6 +620,15 @@ pub(crate) fn handle_overlay_key(
         }
         KeyCode::End => {
             overlay.selected = overlay.items.len().saturating_sub(1);
+            None
+        }
+        KeyCode::PageUp => {
+            overlay.selected = overlay.selected.saturating_sub(SCROLL_PAGE_ROWS);
+            None
+        }
+        KeyCode::PageDown => {
+            overlay.selected =
+                (overlay.selected + SCROLL_PAGE_ROWS).min(overlay.items.len().saturating_sub(1));
             None
         }
         _ => None,
@@ -1403,7 +1416,16 @@ fn render_chat_home_frame<W: Write>(
     if show_help {
         render_home_help(&mut body, width, content_rows, palette)?;
     } else if command_palette.is_empty() {
-        brand::render(&mut body, width, body_rows)?;
+        if height >= 30 {
+            brand::render(&mut body, width, body_rows)?;
+        } else if body_rows >= 3 {
+            let tip = if model_status.contains("not configured") {
+                "  Tip: Use /model to choose a model or /model add to set up a provider."
+            } else {
+                "  Tip: Type @ and press Tab to mention a file, or / to see commands."
+            };
+            writeln!(&mut body, "{}{}{RESET}", palette.dim, truncate(tip, width))?;
+        }
     }
     let body_height = render_fixed_body(out, &body, body_rows)?;
     render_command_palette_lines(out, &command_palette)?;
@@ -2057,12 +2079,28 @@ fn render_home_help<W: Write>(
         "Tab      Complete or queue      Enter   Send message           Ctrl+End   Latest",
         "↑ / ↓    Input history          Ctrl+C  Interrupt / quit       Ctrl+T     Transcript",
         "Ctrl+R   Search history         Esc Esc Edit last message      Ctrl+L     Clear screen",
+        "@ + Tab  Mention a file         /new    New conversation       /diff      Git changes",
         "Ctrl+U/K Cut to start/end       Ctrl+Y  Paste cut text         Esc        Close",
         "",
         "Model: /model   Providers: /model add   Themes: /theme   History: /resume",
     ];
+    let compact_keys = [
+        "Keyboard shortcuts",
+        "/           Commands    ·   @ + Tab   Mention files",
+        "Ctrl+J      New line    ·   Tab       Queue while busy",
+        "Ctrl+R      History     ·   Esc Esc   Edit last message",
+        "Ctrl+T      Transcript  ·   Ctrl+L    Clear screen",
+        "Ctrl+U/K    Cut text    ·   Ctrl+Y    Paste cut text",
+        "Ctrl+C      Interrupt   ·   Ctrl+D    Quit on empty input",
+        "/agent      choose a delegate",
+        "/model      choose a model or provider",
+        "/resume     resume a conversation",
+        "Esc         close help",
+    ];
     let lines = if width >= 100 {
         &shortcuts[..]
+    } else if (10..=10000).contains(&max_rows) && width >= 55 {
+        &compact_keys[..]
     } else {
         &commands[..]
     };
@@ -2229,14 +2267,14 @@ fn status_segments(model_status: &str, progress: Option<&str>) -> Vec<String> {
     segments
 }
 
-const STATUS_SEPARATOR: &str = "  |  ";
+const STATUS_SEPARATOR: &str = " · ";
 
 fn joined_status_width(segments: &[String]) -> usize {
     let text = segments
         .iter()
         .map(|segment| display_width(segment))
         .sum::<usize>();
-    text + STATUS_SEPARATOR.len() * segments.len().saturating_sub(1)
+    text + display_width(STATUS_SEPARATOR) * segments.len().saturating_sub(1)
 }
 
 /// Lays the Codex-style status segments into the available width. A deep
@@ -2257,7 +2295,7 @@ fn fit_status_segments(segments: &[String], width: usize) -> String {
 
     let tail = &segments[1..];
     let directory_budget = width
-        .saturating_sub(joined_status_width(tail) + STATUS_SEPARATOR.len())
+        .saturating_sub(joined_status_width(tail) + display_width(STATUS_SEPARATOR))
         .max(1);
     let mut laid_out = vec![truncate(&segments[0], directory_budget)];
     laid_out.extend(tail.iter().cloned());

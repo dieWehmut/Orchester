@@ -331,6 +331,7 @@ enum QueuedChatAction {
 
 #[derive(Debug, Clone)]
 enum OverlayAction {
+    Mention(String),
     Conversation(String),
     ApprovePending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
     DenyPending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
@@ -950,6 +951,22 @@ impl TerminalChatState {
 
     fn session_action(&mut self, command: SessionAction) -> Result<(), CliError> {
         match command {
+            SessionAction::Mention => {
+                let paths = changes::paths(self.input.mention_query().unwrap_or_default())?;
+                if paths.is_empty() {
+                    return Err(CliError::Usage("no matching files in this Git workspace"));
+                }
+                self.overlay = Some(TerminalOverlay {
+                    view: CommandOverlay::new(
+                        "Mention a file",
+                        "Insert a path in the draft. File contents are not attached.",
+                        paths.iter().map(|p| OverlayItem::new(p, "")).collect(),
+                    )
+                    .with_footer("↑/↓ select  ·  Enter insert  ·  Esc cancel"),
+                    actions: paths.into_iter().map(OverlayAction::Mention).collect(),
+                    parent: None,
+                });
+            }
             SessionAction::New => {
                 self.conversation = None;
                 self.transcript.clear();
@@ -1503,6 +1520,10 @@ async fn run_terminal_interactive(
                         .unwrap_or(OverlayAction::Close);
                     match action {
                         OverlayAction::Close => state.overlay = None,
+                        OverlayAction::Mention(path) => {
+                            state.input.insert_mention(&path);
+                            state.overlay = None;
+                        }
                         OverlayAction::Inspect(_) => {
                             if let Some(overlay) = state.overlay.as_mut() {
                                 overlay.inspect(index);
@@ -2203,6 +2224,9 @@ async fn run_line_interactive_with_host(
         match interactive::parse_home_action(&line, &choices) {
             interactive::HomeAction::Session(command) => match command {
                 SessionAction::New => conversation = None,
+                SessionAction::Mention => {
+                    writeln!(io::stdout(), "/mention requires an interactive terminal.")?
+                }
                 SessionAction::Clear => {}
                 SessionAction::Diff => writeln!(
                     io::stdout(),

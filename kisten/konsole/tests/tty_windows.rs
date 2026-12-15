@@ -57,6 +57,79 @@ fn conpty_captures_a_native_console_process() {
 }
 
 #[test]
+fn inline_startup_and_resume_work_with_shortcuts_and_do_not_switch_buffers() {
+    let _guard = conpty_test_guard();
+    let home = temp_home("inline-home");
+    let workspace = temp_home("inline-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let server = LoopbackResponses::start(vec!["ORIGINAL_REPLY","RESUMED_REPLY"].into_iter().map(|text| {
+        serde_json::json!({"status":"completed","output":[{"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":text}]}]})
+    }).collect());
+    write_user_config(
+        &home,
+        &serde_json::json!({
+            "model_provider":"Loopback", "model":"gpt-loopback",
+            "model_providers":{"Loopback":{"base_url":server.base_url(),
+                "api_key":"inline-key-canary","wire_api":"responses","requires_openai_auth":true}}
+        })
+        .to_string(),
+    );
+    let launch = |args: &[&str]| {
+        ConPty::spawn_with_args(
+            Path::new(env!("CARGO_BIN_EXE_orchester")),
+            args,
+            &workspace,
+            &[
+                (
+                    OsString::from("ORCHESTER_HOME"),
+                    home.clone().into_os_string(),
+                ),
+                (
+                    OsString::from("NO_PROXY"),
+                    OsString::from("127.0.0.1,localhost"),
+                ),
+            ],
+            88,
+            24,
+        )
+        .unwrap()
+    };
+    let mut first = launch(&["--no-alt-screen", "Initial question"]);
+    let cursor = first
+        .read_until(b"ORIGINAL_REPLY", COMMAND_TIMEOUT)
+        .unwrap();
+    first.write(b"\x12").unwrap();
+    let cursor = first
+        .read_until_since(cursor, b"History:", COMMAND_TIMEOUT)
+        .unwrap();
+    first.write(b"\x1b").unwrap();
+    first
+        .read_until_since(cursor, b"\x1b[?2026h", READY_TIMEOUT)
+        .unwrap();
+    first.write(b"/quit\r").unwrap();
+    let (code, output) = first.wait_for_exit(READY_TIMEOUT).unwrap();
+    assert_eq!(code, 0);
+    assert!(!contains(&output, b"\x1b[?1049h"));
+    assert!(!contains(&output, b"\x1b[?1049l"));
+    assert!(contains(&output, b"orchester resume s-"));
+    let mut second = launch(&["resume", "--last", "Follow up"]);
+    second
+        .read_until(b"RESUMED_REPLY", COMMAND_TIMEOUT)
+        .unwrap();
+    second.write(b"/quit\r").unwrap();
+    let (code, output) = second.wait_for_exit(READY_TIMEOUT).unwrap();
+    assert_eq!(code, 0);
+    assert!(contains(&output, b"ORIGINAL_REPLY"));
+    assert!(!contains(&output, b"inline-key-canary"));
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    assert!(String::from_utf8_lossy(&requests[1]).contains("ORIGINAL_REPLY"));
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[test]
 fn status_overlay_keeps_one_full_screen_session_and_stable_header() {
     let _guard = conpty_test_guard();
     let home = temp_home("conpty-home");
