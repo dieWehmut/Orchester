@@ -200,6 +200,8 @@ fn key_text(key: KeyEvent) -> String {
         }
         KeyCode::Left => "\x1b[D".into(),
         KeyCode::Right => "\x1b[C".into(),
+        KeyCode::Home => "\x1b[H".into(),
+        KeyCode::End => "\x1b[F".into(),
         KeyCode::Up => "\x1b[A".into(),
         KeyCode::Down => "\x1b[B".into(),
         _ => String::new(),
@@ -300,5 +302,60 @@ mod tests {
             assert_eq!(reader.feed(press.clone()), Some(press));
             assert_eq!(reader.feed(release), None);
         }
+    }
+
+    #[test]
+    fn codex_editing_shortcuts_preserve_control_text_and_pass_through() {
+        let mut reader = InputReader::default();
+        for (letter, control) in [
+            ('a', '\x01'),
+            ('e', '\x05'),
+            ('u', '\x15'),
+            ('k', '\x0b'),
+            ('w', '\x17'),
+        ] {
+            let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+            assert!(!is_paste_key(key));
+            assert_eq!(key_text(key), control.to_string());
+            let event = Event::Key(key);
+            assert_eq!(reader.feed(event.clone()), Some(event));
+        }
+
+        for (code, expected) in [(KeyCode::Home, "\x1b[H"), (KeyCode::End, "\x1b[F")] {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert_eq!(key_text(key), expected.to_string());
+            let event = Event::Key(key);
+            assert_eq!(reader.feed(event.clone()), Some(event));
+        }
+
+        let shortcut = Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        reader.burst = Some(("pending paste".into(), Instant::now()));
+        assert_eq!(
+            reader.feed(shortcut.clone()),
+            Some(Event::Paste("pending paste".into()))
+        );
+        assert_eq!(reader.pop_pending(), Some(shortcut));
+    }
+
+    #[test]
+    fn unicode_character_boundaries_are_preserved_during_paste() {
+        let mut reader = InputReader::default();
+        let pasted = "é中👩‍👩‍👧‍👦e\u{301}";
+        let input = format!("\x1b[200~{}\x1b[201~", pasted);
+        let mut result = Vec::new();
+        for ch in input.chars() {
+            let code = match ch {
+                '\x1b' => KeyCode::Esc,
+                _ => KeyCode::Char(ch),
+            };
+            if let Some(event) = reader.feed(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))) {
+                result.push(event);
+            }
+        }
+        assert_eq!(result, vec![Event::Paste(pasted.to_string())]);
+        assert_eq!(
+            key_text(KeyEvent::new(KeyCode::Char('中'), KeyModifiers::NONE)),
+            "中"
+        );
     }
 }

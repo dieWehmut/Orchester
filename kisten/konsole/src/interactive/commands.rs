@@ -20,6 +20,7 @@ pub enum PromptAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeAction {
     Submit(String),
+    Session(SessionAction),
     AgentCenter,
     PickAgent,
     LaunchAgent(String),
@@ -29,6 +30,27 @@ pub enum HomeAction {
     Help,
     Quit,
     Empty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction {
+    New,
+    Clear,
+    Transcript,
+    Copy,
+    Diff,
+}
+
+impl SessionAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::New => "/new",
+            Self::Clear => "/clear",
+            Self::Transcript => "/transcript",
+            Self::Copy => "/copy",
+            Self::Diff => "/diff",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +100,7 @@ pub enum ThemeCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CommandAction {
+    Session(SessionAction),
     PickAgent,
     ListAgents,
     Workspace(WorkspaceCommand),
@@ -135,6 +158,17 @@ pub(super) fn parse_home_action_selected(
 
     let matches = matching_commands(input, choices);
     let selected_item = matches.get(selected);
+    if let Some(CommandItem {
+        action: CommandAction::Session(command),
+        ..
+    }) = selected_item
+    {
+        if input.split_whitespace().count() == 1
+            && command.name().starts_with(&input.to_ascii_lowercase())
+        {
+            return HomeAction::Session(*command);
+        }
+    }
     let mut action = command_action(input, selected_item);
     if matches!(action, PromptAction::Empty) && selected_item.is_some() {
         action = command_action("/", selected_item);
@@ -183,7 +217,12 @@ pub(super) fn matching_commands(query: &str, choices: &[AgentChoice]) -> Vec<Com
 pub(super) fn matching_delegate_commands(query: &str, choices: &[AgentChoice]) -> Vec<CommandItem> {
     matching_commands(query, choices)
         .into_iter()
-        .filter(|item| item.action != CommandAction::Plugins)
+        .filter(|item| {
+            !matches!(
+                item.action,
+                CommandAction::Plugins | CommandAction::Session(_)
+            )
+        })
         .collect()
 }
 
@@ -282,6 +321,7 @@ pub(super) fn command_action(input: &str, selected: Option<&CommandItem>) -> Pro
         return PromptAction::Empty;
     };
     match item.action.clone() {
+        CommandAction::Session(_) => PromptAction::Empty,
         CommandAction::PickAgent => PromptAction::PickAgent,
         CommandAction::ListAgents => PromptAction::ListAgents,
         CommandAction::Workspace(command) => PromptAction::Workspace(command),
@@ -394,7 +434,7 @@ fn command_items(choices: &[AgentChoice]) -> Vec<CommandItem> {
         },
         CommandItem {
             name: "/resume".into(),
-            description: "show resumable self-agent runs".into(),
+            description: "resume a conversation or unfinished run".into(),
             action: CommandAction::Workspace(WorkspaceCommand::Resume),
             agent: None,
         },
@@ -453,6 +493,29 @@ fn command_items(choices: &[AgentChoice]) -> Vec<CommandItem> {
             agent: None,
         },
     ];
+    for (action, description) in [
+        (SessionAction::New, "start a new conversation"),
+        (
+            SessionAction::Clear,
+            "clear the screen and keep conversation context",
+        ),
+        (
+            SessionAction::Transcript,
+            "inspect earlier messages in this conversation",
+        ),
+        (SessionAction::Copy, "copy the last answer to the clipboard"),
+        (
+            SessionAction::Diff,
+            "show tracked changes and untracked paths",
+        ),
+    ] {
+        items.push(CommandItem {
+            name: action.name().into(),
+            description: description.into(),
+            action: CommandAction::Session(action),
+            agent: None,
+        });
+    }
     for choice in choices.iter().filter(|choice| choice.is_available()) {
         items.push(CommandItem {
             name: format!("/{}", choice.name),

@@ -465,6 +465,13 @@ fn resized_terminal_submits_one_multiline_prompt_then_recalls_it_for_another_tur
         sent_prompt, prompt,
         "the exact multiline prompt must reach the provider"
     );
+    let body = String::from_utf8_lossy(&requests[1]);
+    assert!(
+        body.contains("FIRST_OK"),
+        "the actual answer must reach the next turn"
+    );
+    assert!(body.contains("second prompt"));
+    assert!(contains(&output, b"orchester resume s-"));
     let _ = std::fs::remove_dir_all(home);
     let _ = std::fs::remove_dir_all(workspace);
 }

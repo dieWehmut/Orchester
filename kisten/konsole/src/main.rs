@@ -6,6 +6,7 @@
 //! exit code reflects the run outcome so scripts can branch on success/failure.
 
 mod args;
+mod changes;
 mod command_center;
 mod command_center_data;
 mod conversation;
@@ -47,7 +48,8 @@ use orchester_verzeichnis::{standard_plugin_roots, PluginRoot, PluginRootError, 
 use args::{Cli, Command, PluginCommand, PluginInstallArgs, PluginRemoveArgs, PluginStatusArgs};
 use interactive::{
     AgentChoice, ChatHomeView, CommandOverlay, CredentialCommand, ModelCommand, OverlayInput,
-    OverlayItem, PluginAction, PromptAction, ThemeCommand, TranscriptEntry, WorkspaceCommand,
+    OverlayItem, PluginAction, PromptAction, SessionAction, ThemeCommand, TranscriptEntry,
+    WorkspaceCommand,
 };
 use process::{command_invocation, is_cancelled_status, resolve_command};
 use self_agent::{SelfAgentHost, SelfAgentHostError};
@@ -879,6 +881,7 @@ fn load_model_effort_overlay(
 #[derive(Default)]
 struct TerminalChatState {
     conversation: Option<String>,
+    last_reply: Option<String>,
     input: interactive::Composer,
     command_selected: usize,
     show_help: bool,
@@ -894,10 +897,87 @@ struct TerminalChatState {
 impl TerminalChatState {
     fn open(&mut self, id: String) -> Result<(), CliError> {
         self.transcript = conversation::transcript(&id)?;
+        self.input = interactive::Composer::default();
+        self.last_reply = None;
+        for entry in &self.transcript {
+            match entry.role {
+                interactive::TranscriptRole::User => {
+                    self.input.insert(&entry.text);
+                    self.input.remember_submission();
+                    self.input.clear();
+                }
+                interactive::TranscriptRole::Assistant => {
+                    self.last_reply = Some(entry.text.clone())
+                }
+                _ => {}
+            }
+        }
         self.conversation = Some(id);
         self.scroll_offset = 0;
         self.overlay = None;
         Ok(())
+    }
+
+    fn session_action(&mut self, command: SessionAction) -> Result<(), CliError> {
+        match command {
+            SessionAction::New => {
+                self.conversation = None;
+                self.transcript.clear();
+                self.last_reply = None;
+                self.scroll_offset = 0;
+            }
+            SessionAction::Clear => {
+                self.transcript.clear();
+                self.scroll_offset = 0;
+            }
+            SessionAction::Transcript => {
+                let entries = if let Some(id) = &self.conversation {
+                    conversation::transcript(id)?
+                } else {
+                    self.transcript.clone()
+                };
+                let text = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let role = match entry.role {
+                            interactive::TranscriptRole::User => "›",
+                            interactive::TranscriptRole::Assistant => "•",
+                            _ => "·",
+                        };
+                        format!("{role} {}", entry.text)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut overlay = TerminalOverlay::report("Transcript", &text);
+                overlay.view.title = "Transcript".into();
+                overlay.view.selected = overlay.view.items.len().saturating_sub(1);
+                self.overlay = Some(overlay);
+            }
+            SessionAction::Copy => {
+                let reply = self
+                    .last_reply
+                    .as_deref()
+                    .ok_or(CliError::Usage("no assistant message to copy"))?;
+                interactive::clipboard::copy(reply)?;
+                self.append_transcript(TranscriptEntry::status("Copied the last answer."));
+            }
+            SessionAction::Diff => {
+                let diff = changes::working_tree()?;
+                self.append_transcript(TranscriptEntry::status(diff));
+            }
+        }
+        Ok(())
+    }
+
+    fn exit(&self, chat: interactive::ChatSession) -> Result<ExitCode, CliError> {
+        drop(chat);
+        if let Some(id) = &self.conversation {
+            writeln!(
+                io::stderr(),
+                "To continue this session, run orchester resume {id}"
+            )?;
+        }
+        Ok(ExitCode::SUCCESS)
     }
 
     fn view<'a>(&'a self, choices: &'a [AgentChoice], model_status: &'a str) -> ChatHomeView<'a> {
@@ -908,7 +988,7 @@ impl TerminalChatState {
             self.show_help,
             model_status,
             &self.transcript,
-            self.busy.as_deref(),
+            self.input.search_label().or(self.busy.as_deref()),
         )
         .with_cursor(self.input.cursor())
         .with_scroll(self.scroll_offset)
@@ -969,6 +1049,14 @@ impl TerminalChatState {
                     .push_back(QueuedChatAction::Turn(ModelTurnRequest::Prompt(prompt)));
             }
             interactive::HomeAction::Empty => {}
+            interactive::HomeAction::Session(command) => {
+                if self.input.is_command_query() {
+                    self.clear_input();
+                }
+                self.pending.push_back(QueuedChatAction::Command(
+                    interactive::HomeAction::Session(command),
+                ));
+            }
             interactive::HomeAction::AgentCenter => {
                 self.pending.push_back(QueuedChatAction::Command(
                     interactive::HomeAction::AgentCenter,
@@ -1067,6 +1155,7 @@ fn busy_label(tick: usize) -> String {
 
 fn queued_command_label(action: &interactive::HomeAction) -> String {
     let command = match action {
+        interactive::HomeAction::Session(command) => command.name().into(),
         interactive::HomeAction::Workspace(command) => workspace_command_label(command),
         interactive::HomeAction::Plugins(PluginAction::List) => "/plugins".into(),
         interactive::HomeAction::Plugins(PluginAction::Status(name)) => {
@@ -1185,29 +1274,53 @@ async fn await_model_turn(
     tokio::pin!(request);
     let mut tick = 0usize;
     let mut cancel_requested = false;
+    let mut quit = false;
+    let mut streaming = true;
+    let started = std::time::Instant::now();
+    let mut refresh = tokio::time::interval(Duration::from_millis(80));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
             result = &mut request => {
-                if cancel_requested {
+                if quit {
                     return Ok(ModelTurnResult::Quit);
+                }
+                if cancel_requested {
+                    state.replace_transcript(assistant_index, TranscriptEntry::status("Interrupted. Edit your message and try again."));
+                    return Ok(ModelTurnResult::Interrupted);
                 }
                 let delta = deltas.borrow_and_update().clone();
                 state.replace_assistant_snapshot(assistant_index, &delta);
                 return Ok(ModelTurnResult::Completed(Box::new(result)));
             }
-            changed = deltas.changed() => {
+            changed = deltas.changed(), if streaming => {
                 if changed.is_ok() {
                     let delta = deltas.borrow_and_update().clone();
                     state.replace_assistant_snapshot(assistant_index, &delta);
                     chat.present_view(state.view(choices, model_status))?;
+                } else {
+                    streaming = false;
                 }
             }
-            _ = tokio::time::sleep(Duration::from_millis(120)) => {
+            _ = refresh.tick() => {
                 tick = tick.wrapping_add(1);
-                state.busy = Some(busy_label(tick));
+                state.busy = Some(if cancel_requested {
+                    "Interrupting…".into()
+                } else {
+                    format!("{} ({}s · esc to interrupt · tab to queue)", busy_label(tick), started.elapsed().as_secs())
+                });
                 if !cancel_requested {
                     while let Some(input_event) = chat.try_read_input()? {
+                        if interactive::interrupts_turn(&input_event) {
+                            cancel.cancel();
+                            cancel_requested = true;
+                            break;
+                        }
+                        if interactive::queues_draft(&input_event, &state.input) {
+                            state.queue_action(interactive::HomeAction::Submit(state.input.text().to_owned()));
+                            continue;
+                        }
                         let Some(action) = interactive::handle_chat_input(
                             input_event,
                             &mut state.input,
@@ -1222,6 +1335,8 @@ async fn await_model_turn(
                         if matches!(action, interactive::HomeAction::Quit) {
                             cancel.cancel();
                             cancel_requested = true;
+                            quit = true;
+                            break;
                         } else {
                             state.queue_action(action);
                         }
@@ -1689,43 +1804,56 @@ async fn run_terminal_interactive(
                     )
                     .await?
                     {
-                        ModelTurnResult::Quit => return Ok(ExitCode::SUCCESS),
+                        ModelTurnResult::Quit => return state.exit(chat),
                         ModelTurnResult::Interrupted => {}
-                        ModelTurnResult::Completed(result) => match *result {
-                            Ok(outcome) => {
-                                match self_agent.pending_approval(&outcome) {
-                                    Ok(Some(pending)) => {
-                                        state.overlay = Some(TerminalOverlay::approval(pending))
+                        ModelTurnResult::Completed(result) => {
+                            match *result {
+                                Ok(outcome) => {
+                                    if let orchester_laufzeit::harness::service::SelfAgentTurn::Text { text, .. } = outcome.final_turn() {
+                                    let mut redactor = self_agent.streaming_redactor()?;
+                                    redactor.begin_response();
+                                    redactor.push(text);
+                                    state.last_reply = Some(redactor.finish().to_owned());
+                                }
+                                    match self_agent.pending_approval(&outcome) {
+                                        Ok(Some(pending)) => {
+                                            state.overlay = Some(TerminalOverlay::approval(pending))
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            state.overlay =
+                                                Some(TerminalOverlay::error("Approval", &error))
+                                        }
                                     }
-                                    Ok(None) => {}
-                                    Err(error) => {
-                                        state.overlay =
-                                            Some(TerminalOverlay::error("Approval", &error))
+                                    let rendered = self_agent::render_outcome_transcript(&outcome)?;
+                                    if rendered.is_empty() {
+                                        state.replace_transcript(
+                                            assistant_index,
+                                            TranscriptEntry::status("No response returned."),
+                                        );
+                                    } else {
+                                        state.replace_transcript(
+                                            assistant_index,
+                                            TranscriptEntry::assistant(rendered),
+                                        );
                                     }
                                 }
-                                let rendered = self_agent::render_outcome_transcript(&outcome)?;
-                                if rendered.is_empty() {
-                                    state.replace_transcript(
-                                        assistant_index,
-                                        TranscriptEntry::status("No response returned."),
-                                    );
-                                } else {
-                                    state.replace_transcript(
-                                        assistant_index,
-                                        TranscriptEntry::assistant(rendered),
-                                    );
-                                }
+                                Err(error) => state.replace_transcript(
+                                    assistant_index,
+                                    TranscriptEntry::error(error.to_string()),
+                                ),
                             }
-                            Err(error) => state.replace_transcript(
-                                assistant_index,
-                                TranscriptEntry::error(error.to_string()),
-                            ),
-                        },
+                        }
                     }
                     state.busy = None;
                 }
                 QueuedChatAction::Command(action) => match action {
-                    interactive::HomeAction::Quit => return Ok(ExitCode::SUCCESS),
+                    interactive::HomeAction::Quit => return state.exit(chat),
+                    interactive::HomeAction::Session(command) => {
+                        if let Err(error) = state.session_action(command) {
+                            state.overlay = Some(TerminalOverlay::error(command.name(), &error));
+                        }
+                    }
                     interactive::HomeAction::Submit(prompt) => {
                         state.queue_action(interactive::HomeAction::Submit(prompt));
                     }
@@ -2001,7 +2129,7 @@ async fn run_terminal_interactive(
             chat.viewport().0,
         ) {
             if matches!(action, interactive::HomeAction::Quit) {
-                return Ok(ExitCode::SUCCESS);
+                return state.exit(chat);
             }
             state.queue_action(action);
         }
@@ -2043,6 +2171,29 @@ async fn run_line_interactive_with_host(
         };
         received_input = true;
         match interactive::parse_home_action(&line, &choices) {
+            interactive::HomeAction::Session(command) => match command {
+                SessionAction::New => conversation = None,
+                SessionAction::Clear => {}
+                SessionAction::Diff => writeln!(
+                    io::stdout(),
+                    "{}",
+                    interactive::clean_transcript_text(&changes::working_tree()?)
+                )?,
+                SessionAction::Transcript => {
+                    if let Some(id) = conversation.as_deref() {
+                        for entry in conversation::transcript(id)? {
+                            writeln!(
+                                io::stdout(),
+                                "{}",
+                                interactive::clean_transcript_text(&entry.text)
+                            )?;
+                        }
+                    }
+                }
+                SessionAction::Copy => {
+                    writeln!(io::stdout(), "/copy requires an interactive terminal.")?
+                }
+            },
             interactive::HomeAction::AgentCenter => {
                 writeln!(
                     io::stdout(),

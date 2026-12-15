@@ -1,4 +1,4 @@
-//! An in-memory draft editor. History never writes prompts to the user's home.
+//! In-memory draft editing and reverse search. No separate prompt log.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation;
@@ -14,6 +14,18 @@ pub(crate) struct Composer {
     history_index: Option<usize>,
     saved_draft: String,
     saved_cursor: usize,
+    killed: String,
+    search: Option<HistorySearch>,
+    escape_armed: Option<std::time::Instant>,
+}
+
+#[derive(Debug, Default)]
+struct HistorySearch {
+    draft: String,
+    cursor: usize,
+    query: String,
+    label: String,
+    index: Option<usize>,
 }
 
 impl From<String> for Composer {
@@ -51,6 +63,90 @@ impl Composer {
         self.cursor = 0;
         self.history_index = None;
         self.saved_draft.clear();
+        self.search = None;
+        self.escape_armed = None;
+    }
+
+    pub(crate) fn search_label(&self) -> Option<&str> {
+        self.search.as_ref().map(|search| search.label.as_str())
+    }
+
+    pub(crate) fn search_history(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT);
+        let reverse = ctrl && key.code == KeyCode::Char('r');
+        let mut search = match self.search.take() {
+            Some(search) => search,
+            None if reverse => HistorySearch {
+                draft: self.text.clone(),
+                cursor: self.cursor,
+                ..HistorySearch::default()
+            },
+            None => return false,
+        };
+        let mut before = self.history.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('c') if ctrl || key.code == KeyCode::Esc => {
+                self.text = search.draft;
+                self.cursor = search.cursor;
+                return true;
+            }
+            KeyCode::Enter => return true, // accept as a draft, never auto-submit
+            KeyCode::Up | KeyCode::Char('r') if reverse || key.code == KeyCode::Up => {
+                before = search.index.unwrap_or(before);
+            }
+            KeyCode::Backspace => {
+                let end = search
+                    .query
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map_or(0, |(i, _)| i);
+                search.query.truncate(end);
+            }
+            KeyCode::Char(ch) if !ctrl && !ch.is_control() => search.query.push(ch),
+            _ => return false,
+        }
+        let query = search.query.to_lowercase();
+        search.index = self.history[..before]
+            .iter()
+            .rposition(|line| line.to_lowercase().contains(&query));
+        let status = if let Some(index) = search.index {
+            self.text.clone_from(&self.history[index]);
+            self.cursor = self.text.len();
+            "Ctrl+R older"
+        } else {
+            self.text.clone_from(&search.draft);
+            self.cursor = search.cursor;
+            "No match"
+        };
+        self.history_index = None;
+        search.label = format!(
+            "History: {}  ·  {status}  ·  Enter edit  ·  Esc cancel",
+            search.query
+        );
+        self.search = Some(search);
+        true
+    }
+
+    pub(crate) fn escape(&mut self) {
+        let now = std::time::Instant::now();
+        if self
+            .escape_armed
+            .take()
+            .is_some_and(|when| now.duration_since(when).as_millis() < 650)
+        {
+            if let Some(last) = self
+                .history
+                .iter()
+                .rev()
+                .find(|line| !line.starts_with('/'))
+            {
+                self.text.clone_from(last);
+                self.cursor = self.text.len();
+            }
+        } else {
+            self.escape_armed = Some(now);
+        }
     }
 
     pub(crate) fn remember_submission(&mut self) {
@@ -63,19 +159,19 @@ impl Composer {
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
+        self.search = None;
+        self.escape_armed = None;
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let normalized: String = normalized
-            .chars()
-            .flat_map(|ch| {
-                if ch.is_control() && ch != '\n' && ch != '\t' {
-                    ch.escape_default().collect::<Vec<_>>()
-                } else {
-                    vec![ch]
-                }
-            })
-            .collect();
-        self.text.insert_str(self.cursor, &normalized);
-        self.cursor += normalized.len();
+        let mut safe = String::with_capacity(normalized.len());
+        for ch in normalized.chars() {
+            if ch.is_control() && ch != '\n' && ch != '\t' {
+                safe.extend(ch.escape_default());
+            } else {
+                safe.push(ch);
+            }
+        }
+        self.text.insert_str(self.cursor, &safe);
+        self.cursor += safe.len();
         // Inserting a combining mark or ZWJ can merge across the insertion
         // point. Park on a grapheme boundary before the next editing action.
         self.snap_cursor();
@@ -83,6 +179,9 @@ impl Composer {
     }
 
     fn snap_cursor(&mut self) {
+        if self.cursor == self.text.len() {
+            return;
+        }
         self.cursor = self
             .text
             .grapheme_indices(true)
@@ -188,7 +287,15 @@ impl Composer {
     pub(crate) fn edit_key(&mut self, key: KeyEvent, width: usize) -> bool {
         let control = key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
+            KeyCode::Char('b') if alt => self.cursor = self.word_left(),
+            KeyCode::Char('f') if alt => self.cursor = self.word_right(),
+            KeyCode::Char('b') if control => self.cursor = self.previous(),
+            KeyCode::Char('f') if control => self.cursor = self.next(),
+            KeyCode::Char('p') if control => self.recall(true),
+            KeyCode::Char('n') if control => self.recall(false),
             KeyCode::Left => {
                 self.cursor = if control {
                     self.word_left()
@@ -213,8 +320,10 @@ impl Composer {
             }
             KeyCode::Up => self.vertical(true, width),
             KeyCode::Down => self.vertical(false, width),
-            KeyCode::Backspace => {
-                let start = if control {
+            KeyCode::Backspace | KeyCode::Char('h')
+                if key.code == KeyCode::Backspace || control =>
+            {
+                let start = if control && key.code == KeyCode::Backspace || alt {
                     self.word_left()
                 } else {
                     self.previous()
@@ -223,8 +332,10 @@ impl Composer {
                 self.cursor = start;
                 self.history_index = None;
             }
-            KeyCode::Delete => {
-                let end = if control {
+            KeyCode::Delete | KeyCode::Char('d')
+                if key.code == KeyCode::Delete || control || alt =>
+            {
+                let end = if (control && key.code == KeyCode::Delete) || alt {
                     self.word_right()
                 } else {
                     self.next()
@@ -234,17 +345,25 @@ impl Composer {
             }
             KeyCode::Char('w') if control => {
                 let start = self.word_left();
-                self.text.replace_range(start..self.cursor, "");
+                self.killed = self.text.drain(start..self.cursor).collect();
                 self.cursor = start;
                 self.history_index = None;
             }
-            KeyCode::Char('u') if control => self.clear(),
+            KeyCode::Char('u') if control => {
+                // Preserve the established way to replace a recalled multiline
+                // draft while retaining any suffix to the right of the caret.
+                self.killed = self.text.drain(..self.cursor).collect();
+                self.cursor = 0;
+                self.history_index = None;
+            }
+            KeyCode::Char('y') if control => self.insert(&self.killed.clone()),
             KeyCode::Char('k') if control => {
                 let end = self.cursor
                     + self.text[self.cursor..]
                         .find('\n')
                         .unwrap_or(self.text.len() - self.cursor);
-                self.text.replace_range(self.cursor..end, "");
+                let end = if self.cursor == end { self.next() } else { end };
+                self.killed = self.text.drain(self.cursor..end).collect();
                 self.history_index = None;
             }
             KeyCode::Enter
@@ -286,14 +405,14 @@ pub(crate) struct ComposerFrame {
 pub(crate) fn prompt_prefix(width: usize) -> &'static str {
     match width {
         0 | 1 => "",
-        2 => ">",
-        _ => "> ",
+        2 => "›",
+        _ => "› ",
     }
 }
 
 impl ComposerFrame {
     pub(crate) fn new(text: &str, cursor: usize, width: usize) -> Self {
-        let prefix = prompt_prefix(width).len();
+        let prefix = prompt_prefix(width).width();
         let budget = width.saturating_sub(prefix).max(1);
         let mut rows = Vec::new();
         let mut row = String::new();
@@ -434,7 +553,7 @@ mod tests {
                 assert!(frame
                     .rows
                     .iter()
-                    .all(|row| row.width() + prompt_prefix(width).len() <= width));
+                    .all(|row| row.width() + prompt_prefix(width).width() <= width));
             }
         }
     }
@@ -450,5 +569,43 @@ mod tests {
         input.insert("\u{301}");
         key(&mut input, KeyCode::Backspace, KeyModifiers::NONE);
         assert_eq!(input.text(), " tail");
+    }
+
+    #[test]
+    fn kill_and_yank_preserve_the_suffix_and_grapheme_boundaries() {
+        let mut input = Composer::from("before\n👩‍💻甲乙\nnext");
+        key(&mut input, KeyCode::Up, KeyModifiers::NONE);
+        key(&mut input, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "乙\nnext");
+        key(&mut input, KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "before\n👩‍💻甲乙\nnext");
+        key(&mut input, KeyCode::Char('k'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "before\n👩‍💻甲\nnext");
+        key(&mut input, KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "before\n👩‍💻甲乙\nnext");
+    }
+
+    #[test]
+    fn history_search_accepts_a_draft_and_restores_original_cursor_on_escape() {
+        let mut editor = Composer::default();
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        for line in ["一次测试", "second", "二次测试"] {
+            editor.insert(line);
+            editor.remember_submission();
+            editor.clear();
+        }
+        editor.insert("draft");
+        key(&mut editor, KeyCode::Left, KeyModifiers::NONE);
+        assert!(editor.search_history(ctrl_r));
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Char('测'), KeyModifiers::NONE)));
+        assert_eq!(editor.text(), "二次测试");
+        assert!(editor.search_history(ctrl_r));
+        assert_eq!(editor.text(), "一次测试");
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert_eq!((editor.text(), editor.cursor()), ("draft", 4));
+        assert!(editor.search_history(ctrl_r));
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert_eq!(editor.text(), "二次测试");
+        assert!(editor.search_label().is_none());
     }
 }

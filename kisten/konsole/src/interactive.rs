@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod brand;
+pub(crate) mod clipboard;
 mod commands;
 mod composer;
 mod input;
@@ -17,7 +18,7 @@ use commands::{
 };
 pub use commands::{
     parse_home_action, parse_prompt_action, CredentialCommand, HomeAction, ModelCommand,
-    PluginAction, PromptAction, ThemeCommand, WorkspaceCommand,
+    PluginAction, PromptAction, SessionAction, ThemeCommand, WorkspaceCommand,
 };
 pub(crate) use composer::Composer;
 use composer::{prompt_prefix, ComposerFrame};
@@ -31,7 +32,8 @@ use orchester_verzeichnis::Registry;
 pub use provider_form::prompt_provider_form;
 use screen::{FramePresenter, TerminalSession};
 pub use secret::prompt_secret;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
@@ -381,6 +383,17 @@ impl ChatSession {
     }
 }
 
+pub(crate) fn interrupts_turn(event: &TerminalEvent) -> bool {
+    matches!(event, TerminalEvent::Key(key) if is_press(key) &&
+        (key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)))
+}
+
+pub(crate) fn queues_draft(event: &TerminalEvent, input: &Composer) -> bool {
+    !input.is_command_query()
+        && !input.text().trim().is_empty()
+        && matches!(event, TerminalEvent::Key(key) if is_press(key) && key.code == KeyCode::Tab && key.modifiers.is_empty())
+}
+
 fn printable_key_text(event: &TerminalEvent) -> Option<char> {
     match event {
         TerminalEvent::Key(key) if is_press(key) => match key.code {
@@ -463,10 +476,26 @@ pub(crate) fn handle_chat_input(
     };
     let control =
         key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+    if input.search_history(key) {
+        *show_help = false;
+        *command_selected = 0;
+        return None;
+    }
     if control && key.code == KeyCode::Char('c') {
+        if !input.is_empty() || *show_help {
+            input.clear();
+            *show_help = false;
+            *command_selected = 0;
+            return None;
+        }
         return Some(HomeAction::Quit);
     }
     match key.code {
+        KeyCode::Char('d') if control && input.is_empty() => return Some(HomeAction::Quit),
+        KeyCode::Char('l') if control => return Some(HomeAction::Session(SessionAction::Clear)),
+        KeyCode::Char('t') if control => {
+            return Some(HomeAction::Session(SessionAction::Transcript))
+        }
         KeyCode::Left if input.is_empty() && !*show_help => return Some(HomeAction::AgentCenter),
         KeyCode::Char('?') if input.is_empty() => {
             *show_help = !*show_help;
@@ -508,7 +537,7 @@ pub(crate) fn handle_chat_input(
             if *show_help {
                 *show_help = false;
             } else if input.is_empty() {
-                return Some(HomeAction::Quit);
+                input.escape();
             } else {
                 input.clear();
                 *command_selected = 0;
@@ -1356,9 +1385,7 @@ fn render_chat_home_frame<W: Write>(
     }
 
     let content_rows = layout.content_rows;
-    // Codex opens its slash-command popup underneath the input line, above the
-    // status row. The palette therefore claims its rows from the body and is
-    // written after the composer instead of covering the transcript area.
+    // Reserve the space immediately above the composer for the slash menu.
     let command_palette = if !show_help && input.starts_with('/') && !input.contains('\n') {
         command_palette_lines(
             input,
@@ -1612,25 +1639,26 @@ fn render_composer_frame<W: Write>(
     palette: ThemePalette,
 ) -> io::Result<()> {
     let prefix = prompt_prefix(width);
+    let prefix_cells = display_width(prefix);
     for (index, row) in composer.rows.iter().enumerate() {
-        let marker = if prefix.len() == 2 && index == 0 && composer.clipped_above {
+        let marker = if prefix_cells == 2 && index == 0 && composer.clipped_above {
             "↑ "
-        } else if prefix.len() == 2 && index + 1 == composer.rows.len() && composer.clipped_below {
+        } else if prefix_cells == 2 && index + 1 == composer.rows.len() && composer.clipped_below {
             "↓ "
         } else if index == 0 {
             prefix
         } else {
-            &"  "[..prefix.len()]
+            &"  "[..prefix_cells]
         };
         let placeholder;
         let row = if input.is_empty() {
-            placeholder = truncate(prompt_suggestion(), width.saturating_sub(prefix.len()));
+            placeholder = truncate(prompt_suggestion(), width.saturating_sub(prefix_cells));
             &placeholder
         } else {
             row
         };
         let style = if input.is_empty() { palette.dim } else { "" };
-        let pad = " ".repeat(width.saturating_sub(prefix.len() + display_width(row)));
+        let pad = " ".repeat(width.saturating_sub(prefix_cells + display_width(row)));
         writeln!(
             out,
             "{}{accent}{marker}{RESET}{}{style}{row}{pad}{RESET}",
@@ -1788,8 +1816,8 @@ fn transcript_lines(
             rows.push(String::new());
         }
         let (prefix, style) = match entry.role {
-            TranscriptRole::User => ("> ", palette.accent),
-            TranscriptRole::Assistant => ("", ""),
+            TranscriptRole::User => ("› ", palette.accent),
+            TranscriptRole::Assistant => ("• ", ""),
             TranscriptRole::Status => ("", palette.dim),
             TranscriptRole::Error => ("error: ", palette.warning),
         };
@@ -1967,7 +1995,7 @@ fn render_workspace_header<W: Write>(
             "{}{BOLD}{}{RESET}",
             palette.accent,
             truncate(
-                &format!(">_ Orchester  v{}", env!("CARGO_PKG_VERSION")),
+                &format!("  >_ Orchester (v{})", env!("CARGO_PKG_VERSION")),
                 width
             )
         )?;
@@ -1977,7 +2005,10 @@ fn render_workspace_header<W: Write>(
             out,
             "{}{}{RESET}",
             palette.dim,
-            truncate(&format!("directory: {}", current_directory_text()), width)
+            truncate(
+                &format!("     directory: {}", current_directory_text()),
+                width
+            )
         )?;
     }
     if rows > 2 {
@@ -1986,7 +2017,7 @@ fn render_workspace_header<W: Write>(
             "{}{}{RESET}",
             palette.dim,
             truncate(
-                &format!("model: {}", sanitize_terminal_text(model_status)),
+                &format!("     model: {}", sanitize_terminal_text(model_status)),
                 width
             )
         )?;
@@ -2022,9 +2053,11 @@ fn render_home_help<W: Write>(
         "",
         "Compose                         Session                         Transcript",
         "/        Commands               ←       Agents (empty prompt)  PgUp/PgDn  Scroll",
-        "Alt+Enter New line               ?       Toggle shortcuts       Ctrl+Home  Oldest",
-        "Tab      Complete command       Enter   Send message           Ctrl+End   Latest",
-        "↑ / ↓    Input history          Ctrl+C  Quit                    Esc        Close",
+        "Ctrl+J   New line               ?       Toggle shortcuts       Ctrl+Home  Oldest",
+        "Tab      Complete or queue      Enter   Send message           Ctrl+End   Latest",
+        "↑ / ↓    Input history          Ctrl+C  Interrupt / quit       Ctrl+T     Transcript",
+        "Ctrl+R   Search history         Esc Esc Edit last message      Ctrl+L     Clear screen",
+        "Ctrl+U/K Cut to start/end       Ctrl+Y  Paste cut text         Esc        Close",
         "",
         "Model: /model   Providers: /model add   Themes: /theme   History: /resume",
     ];
@@ -2061,7 +2094,7 @@ fn render_compact_command_palette<W: Write>(
     let matches = matching_commands(command, choices);
     let start = selection_window_start(selected, matches.len(), max_rows);
     for (index, item) in matches.iter().enumerate().skip(start).take(max_rows) {
-        let marker = if index == selected { ">" } else { " " };
+        let marker = if index == selected { "›" } else { " " };
         let name = sanitize_terminal_text(&item.name);
         let description = sanitize_terminal_text(&item.description);
         let style = if index == selected {
@@ -2248,9 +2281,16 @@ fn viewport_content_width(cols: u16) -> usize {
 }
 
 fn current_directory_text() -> String {
-    std::env::current_dir()
-        .map(|cwd| sanitize_terminal_text(&cwd.display().to_string()))
-        .unwrap_or_else(|_| ".".into())
+    let Ok(cwd) = std::env::current_dir() else {
+        return ".".into();
+    };
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let shown = home
+        .filter(|dir| !dir.is_empty())
+        .and_then(|dir| cwd.strip_prefix(dir).ok())
+        .map(|path| std::path::Path::new("~").join(path))
+        .unwrap_or(cwd);
+    sanitize_terminal_text(&shown.display().to_string())
 }
 
 fn prompt_suggestion() -> &'static str {
@@ -2319,7 +2359,7 @@ fn render_command_items<W: Write>(
     }
     let start = selection_window_start(selected, matches.len(), max_rows);
     for (i, item) in matches.iter().enumerate().skip(start).take(max_rows) {
-        let marker = if i == selected { ">" } else { " " };
+        let marker = if i == selected { "›" } else { " " };
         let color = if i == selected {
             palette.selection
         } else {
@@ -2462,12 +2502,12 @@ fn truncate(s: &str, max: usize) -> String {
     let budget = max.saturating_sub(display_width(suffix));
     let mut width = 0;
     let mut out = String::new();
-    for ch in s.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+    for grapheme in s.graphemes(true) {
+        let ch_width = display_width(grapheme);
         if width + ch_width > budget {
             break;
         }
-        out.push(ch);
+        out.push_str(grapheme);
         width += ch_width;
     }
     out.push_str(suffix);
@@ -2646,7 +2686,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_key_reducer_submits_and_preserves_quit_semantics() {
+    fn chat_key_reducer_submits_and_reserves_escape_for_editing() {
         let choices = vec![choice("mock", AvailabilityStatus::Available, None)];
         let mut input = String::from("hello");
         let mut selected = 0;
@@ -2671,7 +2711,7 @@ mod tests {
                 &mut show_help,
                 &choices,
             ),
-            Some(HomeAction::Quit)
+            None
         );
         assert_eq!(
             handle_chat_key(
@@ -3140,7 +3180,7 @@ mod tests {
             "picker palette exceeded its column budget:\n{plain}"
         );
         assert!(
-            plain.lines().any(|line| line.contains("> /worker19")),
+            plain.lines().any(|line| line.contains("› /worker19")),
             "selected command is not visible:\n{plain}"
         );
     }
@@ -3217,7 +3257,7 @@ mod tests {
         let mut out = Vec::new();
         render_chat_home(&mut out, 100, "", &[], 0, false).unwrap();
         let plain = strip_ansi(&String::from_utf8(out).unwrap());
-        let prompt = plain.lines().find(|line| line.starts_with("> ")).unwrap();
+        let prompt = plain.lines().find(|line| line.starts_with("› ")).unwrap();
         assert_ne!(prompt.trim(), ">");
         assert!(plain.contains(&current_directory_text()));
         assert!(plain.contains("model not configured"));
@@ -3235,7 +3275,7 @@ mod tests {
 
         let rendered = String::from_utf8(out).unwrap();
         let plain = strip_ansi(&rendered);
-        let prompt_lines = plain.lines().filter(|line| line.trim() == "> /").count();
+        let prompt_lines = plain.lines().filter(|line| line.trim() == "› /").count();
         assert_eq!(prompt_lines, 1, "command palette output:\n{rendered}");
     }
 
@@ -3249,11 +3289,11 @@ mod tests {
         let plain = strip_ansi(&rendered);
         let prompt = plain
             .lines()
-            .find(|line| line.trim_end() == "> /")
+            .find(|line| line.trim_end() == "› /")
             .expect("startup should render the slash input");
         let candidate = plain
             .lines()
-            .find(|line| line.trim_start().starts_with("> /agent"))
+            .find(|line| line.trim_start().starts_with("› /agent"))
             .expect("palette should render the first slash command");
         assert_eq!(
             prompt.find('/'),
@@ -3262,9 +3302,7 @@ mod tests {
         );
     }
 
-    /// Codex opens its slash-command popup underneath the input line, above the
-    /// status row. The Orchester palette must follow the same order instead of
-    /// covering the transcript area above the composer.
+    /// Suggestions stay directly above the composer and never obscure it.
     #[test]
     fn command_palette_opens_above_the_input_line_like_codex() {
         let mut out = Vec::new();
@@ -3294,7 +3332,7 @@ mod tests {
         let composer = composer_row(&lines, 100);
         let first_command = lines
             .iter()
-            .position(|line| line.trim_start().starts_with("> /agent"))
+            .position(|line| line.trim_start().starts_with("› /agent"))
             .expect("the palette must render its selected command");
         let status = lines
             .iter()
@@ -3316,7 +3354,7 @@ mod tests {
         );
         assert!(lines.len() <= 24, "24-row frame overflowed:\n{plain}");
         assert_eq!(
-            lines.iter().filter(|line| line.trim_end() == "> /").count(),
+            lines.iter().filter(|line| line.trim_end() == "› /").count(),
             1,
             "the input line must render exactly once:\n{plain}"
         );
@@ -3352,7 +3390,7 @@ mod tests {
         let composer = composer_row(&lines, 80);
         let palette = lines
             .iter()
-            .position(|line| line.trim_start().starts_with("> /status"))
+            .position(|line| line.trim_start().starts_with("› /status"))
             .unwrap_or_else(|| panic!("the palette must render the matching command:\n{plain}"));
 
         assert!(
@@ -3409,7 +3447,7 @@ mod tests {
             let caret = caret.unwrap_or_else(|| panic!("{label} lost the caret:\n{plain}"));
             let composer = plain
                 .lines()
-                .position(|line| line.trim_end() == format!("> {input}"))
+                .position(|line| line.trim_end() == format!("› {input}"))
                 .unwrap_or_else(|| panic!("{label} has no composer row:\n{plain}"));
             assert_eq!(
                 usize::from(caret.row),
@@ -3451,7 +3489,7 @@ mod tests {
         render_chat_home(&mut wide, 100, "/", &choices, selected, false).unwrap();
         let wide = strip_ansi(&String::from_utf8(wide).unwrap());
         assert!(
-            wide.lines().any(|line| line.contains("> /worker5")),
+            wide.lines().any(|line| line.contains("› /worker5")),
             "wide palette must keep the selected command visible:\n{wide}"
         );
 
@@ -3459,7 +3497,7 @@ mod tests {
         render_chat_home(&mut compact, 40, "/", &choices, selected, false).unwrap();
         let compact = strip_ansi(&String::from_utf8(compact).unwrap());
         assert!(
-            compact.lines().any(|line| line.contains("> /worker5")),
+            compact.lines().any(|line| line.contains("› /worker5")),
             "compact palette must keep the selected command visible:\n{compact}"
         );
     }
@@ -3605,7 +3643,7 @@ mod tests {
         let plain = strip_ansi(&String::from_utf8(out).unwrap());
         assert!(plain.contains("newest answer"), "transcript:\n{plain}");
         assert!(plain.contains("Creating..."), "busy state:\n{plain}");
-        assert!(plain.contains("> next task"), "composer:\n{plain}");
+        assert!(plain.contains("› next task"), "composer:\n{plain}");
         assert!(
             plain.lines().count() <= 12,
             "transcript frame overflowed:\n{plain}"
@@ -3650,7 +3688,7 @@ mod tests {
             "the workspace header must stay light:\n{plain}"
         );
         assert!(plain.contains("The answer stays in this session."));
-        assert!(plain.contains("> follow-up"));
+        assert!(plain.contains("› follow-up"));
         assert!(plain.lines().count() <= 44, "frame overflowed:\n{plain}");
     }
 
@@ -3816,7 +3854,7 @@ mod tests {
                 .collect::<Vec<_>>();
 
             assert_eq!(expected_header.len(), 3);
-            assert!(expected_header[0].starts_with(">_ Orchester"));
+            assert!(expected_header[0].starts_with("  >_ Orchester"));
             assert!(expected_header
                 .iter()
                 .any(|line| line.contains(">_ Orchester")));
@@ -3857,7 +3895,7 @@ mod tests {
                     assert!(
                         lines[..composer]
                             .iter()
-                            .any(|line| line.trim_start().starts_with("> /agent")),
+                            .any(|line| line.trim_start().starts_with("› /agent")),
                         "{label} palette must open above the composer at {width}x24:\n{frame}"
                     );
                     assert!(
@@ -3908,7 +3946,7 @@ mod tests {
             "streamed answer:\n{plain}"
         );
         assert!(plain.contains("Creating..."), "busy marker:\n{plain}");
-        assert!(plain.contains("> next task"), "composer:\n{plain}");
+        assert!(plain.contains("› next task"), "composer:\n{plain}");
         assert!(plain.lines().count() <= 24, "frame overflowed:\n{plain}");
     }
 
@@ -4005,7 +4043,7 @@ mod tests {
                 assert!(
                     lines[..composer]
                         .iter()
-                        .any(|line| line.trim_start().starts_with("> /agent")),
+                        .any(|line| line.trim_start().starts_with("› /agent")),
                     "{label} palette must open above the composer:\n{frame}"
                 );
                 assert!(
@@ -4446,7 +4484,7 @@ mod tests {
 
         assert_eq!(
             rows,
-            vec!["first response", "second response", "third response"]
+            vec!["• first response", "  second response", "  third response"]
         );
     }
 
@@ -4456,7 +4494,15 @@ mod tests {
         let transcript = [TranscriptEntry::assistant(answer)];
         let rows = transcript_lines(19, &transcript, Theme::default().palette());
         let plain = rows.iter().map(|row| strip_ansi(row)).collect::<Vec<_>>();
-        assert_eq!(plain.concat(), answer);
+        assert!(plain[0].starts_with("• "));
+        assert!(plain.iter().skip(1).all(|row| row.starts_with("  ")));
+        assert_eq!(
+            plain
+                .iter()
+                .map(|row| row.chars().skip(2).collect::<String>())
+                .collect::<String>(),
+            answer
+        );
         assert!(plain.iter().all(|row| display_width(row) <= 19));
         let mut newest = Vec::new();
         render_scrolled_transcript(&mut newest, &rows, 2, 0).unwrap();
@@ -4473,7 +4519,54 @@ mod tests {
             render_composer(&mut out, 80, "", Theme::default().palette()).unwrap(),
             2
         );
-        assert!(strip_ansi(&String::from_utf8(out).unwrap()).starts_with("> "));
+        assert!(strip_ansi(&String::from_utf8(out).unwrap()).starts_with("› "));
+    }
+
+    #[test]
+    fn shortcut_keys_do_not_accidentally_submit_a_draft() {
+        let mut input = Composer::from("review 👩‍💻");
+        let mut selected = 0;
+        let mut help = false;
+        let mut scroll = 0;
+        let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let tab = TerminalEvent::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(interrupts_turn(&ctrl_c));
+        assert!(queues_draft(&tab, &input));
+        assert!(!queues_draft(&tab, &Composer::from("/mod")));
+        assert!(!interrupts_turn(&TerminalEvent::Paste("\x03".into())));
+        assert_eq!(
+            handle_chat_input(
+                ctrl_c,
+                &mut input,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                &[],
+                80
+            ),
+            None
+        );
+        assert!(input.is_empty());
+        input.insert("检查👩‍💻");
+        input.remember_submission();
+        input.clear();
+        for _ in 0..2 {
+            let escape = TerminalEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(
+                handle_chat_input(
+                    escape,
+                    &mut input,
+                    &mut selected,
+                    &mut help,
+                    &mut scroll,
+                    &[],
+                    80
+                ),
+                None
+            );
+        }
+        assert_eq!(input.text(), "检查👩‍💻");
+        assert_eq!(truncate("A👩‍💻工作区", 6), "A👩‍💻...");
     }
 
     #[test]
@@ -4591,7 +4684,7 @@ mod tests {
         assert!(newest.contains("line 19"), "newest transcript:\n{newest}");
         assert!(oldest.contains("line 00"), "oldest transcript:\n{oldest}");
         assert!(
-            oldest.contains("> draft"),
+            oldest.contains("› draft"),
             "composer disappeared:\n{oldest}"
         );
     }
@@ -4763,7 +4856,7 @@ mod tests {
         assert!(
             plain
                 .lines()
-                .any(|line| line.trim_start().starts_with("> ")),
+                .any(|line| line.trim_start().starts_with("› ")),
             "80x24 startup should keep the prompt:\n{plain}"
         );
         assert!(
@@ -4854,7 +4947,7 @@ mod tests {
                 assert!(
                     plain
                         .lines()
-                        .any(|line| line.trim_start().starts_with("> ")),
+                        .any(|line| line.trim_start().starts_with("› ")),
                     "{label} input row disappeared at height {height}:\n{plain}"
                 );
                 assert!(
@@ -4863,7 +4956,7 @@ mod tests {
                 );
                 if label == "slash" {
                     assert!(
-                        plain.lines().any(|line| line.contains("> /worker5")),
+                        plain.lines().any(|line| line.contains("› /worker5")),
                         "selected command disappeared at height {height}:\n{plain}"
                     );
                 }
@@ -4931,7 +5024,7 @@ mod tests {
     fn composer_row(lines: &[&str], width: usize) -> usize {
         lines
             .iter()
-            .rposition(|line| line.starts_with("> ") && display_width(line) == width)
+            .rposition(|line| line.starts_with("› ") && display_width(line) == width)
             .unwrap_or_else(|| panic!("no composer row in:\n{}", lines.join("\n")))
     }
 

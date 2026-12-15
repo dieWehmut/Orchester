@@ -47,6 +47,10 @@ async fn serves_only_remote_api_and_assets_with_local_pairing_controls() {
             vec![
                 "-NoProfile".into(),
                 "-NonInteractive".into(),
+                // This process runs only the local fixture created above.
+                // Windows PowerShell defaults to Restricted on clean machines.
+                "-ExecutionPolicy".into(),
+                "RemoteSigned".into(),
                 "-File".into(),
                 file.to_string_lossy().into_owned(),
             ],
