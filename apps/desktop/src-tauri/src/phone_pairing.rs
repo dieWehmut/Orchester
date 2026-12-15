@@ -1,4 +1,4 @@
-//! The desktop page deliberately has frame-src 'none'. Only the trusted
+//! The desktop pairing view needs no embedded browser frame. Only the trusted
 //! embedded runtime can call this command. Neither URLs nor extra headers
 //! can be supplied by the renderer.
 use reqwest::{redirect::Policy, Client};
