@@ -24,56 +24,15 @@ using System.IO;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-internal sealed class ModelRow {
-    public string provider {get;set;}
-    public string model {get;set;}
-    public string label {get;set;}
-    public string detail {get;set;}
-    public bool available {get;set;}
-}
-internal sealed class Reply {
-    public ModelRow[] models {get;set;}
-    public bool opened {get;set;}
-    public string error {get;set;}
-}
-internal static class Picker {
-    public static Reply Call(ModelRow choice) {
-        var file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Orchester","orchester-desktop.exe");
-        var json=new JavaScriptSerializer {MaxJsonLength=262144};
-        var info=new ProcessStartInfo(file,"--chatgpt-worker");
-        info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;
-        info.StandardOutputEncoding=new UTF8Encoding(false);
-        info.CreateNoWindow=true;info.WorkingDirectory=Path.GetDirectoryName(file);
-        info.EnvironmentVariables.Clear();
-        foreach(var key in new[]{"APPDATA","LOCALAPPDATA","USERPROFILE","SystemRoot","TEMP","TMP"})
-            info.EnvironmentVariables[key]=Environment.GetEnvironmentVariable(key);
-        using (var proc=Process.Start(info)){
-            var text=proc.StandardOutput.ReadToEndAsync();
-            proc.StandardInput.WriteLine(choice==null?"{\"op\":\"picker\"}":json.Serialize(new{op="open_chat",provider="orchester",model=choice.model}));
-            proc.StandardInput.Close();
-            if(!proc.WaitForExit(choice==null?8000:45000)){proc.Kill();throw new TimeoutException();}
-            if(proc.ExitCode!=0)throw new IOException();
-            return json.Deserialize<Reply>(text.Result);
-        }
-    }
-    public static List<ModelRow> Models() {
-        var result=new List<ModelRow>();
-        var r=Call(null);
-        if(r.models!=null)foreach(var m in r.models){
-            if(m!=null&&m.provider=="orchester"&&!String.IsNullOrWhiteSpace(m.label)&&
-               Regex.IsMatch(m.model??"",@"^orchester-[\w.-]{1,120}$"))result.Add(m);
-        }
-        return result;
-    }
-}
 internal sealed class Anchor {
     public Rectangle Button,Host,Popup;
+    public int ChipWidth=SelectionView.TriggerMin;
     public IntPtr Window;
     public float Zoom { get { return Button.Height / 40f; } }
     public int Pixels(double u){ return (int)Math.Round(Zoom*u); }
     public bool Menu {get{return !Popup.IsEmpty;}}
     public Rectangle ChipBounds {
-        get { return new Rectangle(Button.Left-Pixels(98),Button.Top,Pixels(94),Button.Height); }
+        get { return new Rectangle(Button.Left-Pixels(ChipWidth+4),Button.Top,Pixels(ChipWidth),Button.Height); }
     }
     // UI Automation reports physical pixels, including the Electron zoom. The
     // Win32 DPI alone is not a measure of the density of the web composer.
@@ -145,9 +104,12 @@ internal static class Native {
         if(hwnd==IntPtr.Zero||IsIconic(hwnd))return false;
         uint pid;GetWindowThreadProcessId(hwnd,out pid);
         try{using(var proc=Process.GetProcessById((int)pid)){
-            if(proc.ProcessName!="ChatGPT")return false;
+            if(!String.Equals(proc.ProcessName,"ChatGPT",StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(proc.ProcessName,"Codex",StringComparison.OrdinalIgnoreCase))return false;
             var path=proc.MainModule.FileName;
-            return path.StartsWith(owner,StringComparison.OrdinalIgnoreCase)&&path.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase);
+            return path.StartsWith(owner,StringComparison.OrdinalIgnoreCase)&&
+                (path.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase)||
+                 path.EndsWith(@"\app\Codex.exe",StringComparison.OrdinalIgnoreCase));
         }}catch{return false;}
     }
 }
@@ -183,22 +145,30 @@ internal sealed class Surface : Window {
     }
 }
 
-internal sealed class Dock {
+internal sealed partial class Dock {
     private readonly Surface chip=new Surface(true), menu=new Surface(false);
     private readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(125)};
     private List<ModelRow> models=new List<ModelRow>();
-    private DateTime lastLook=DateTime.MinValue,lastRefresh=DateTime.MinValue;
-    private bool reading,locating,expanded,automatic,working;
+    private readonly Picker picker;
+    private readonly bool followTheme;
+    private static readonly TimeSpan RefreshInterval=TimeSpan.FromSeconds(3);
+    private DateTime lastLook=DateTime.MinValue,nextChoice=DateTime.MinValue,nextList=DateTime.MinValue;
+    private bool readingChoice,readingList,locating,expanded,automatic,working;
+    private int revision;
+    private Choice choice;
+    private string notice;
     private Anchor anchor;
     private SelectionView view;
     private Button trigger;
     private string fingerprint;
     private int visible;
-    public Dock(){
-        Colors();
+    public Dock():this(new Picker(),true){}
+    private Dock(Picker source,bool live){
+        picker=source;followTheme=live;
+        Colors(false);
         menu.PreviewKeyDown+=(s,e)=>{
             if(e.Key==Key.Escape){e.Handled=true;Collapse(true);}
-            else view.KeyPress(e);
+            else e.Handled=view.Navigate(e.Key,Keyboard.Modifiers==ModifierKeys.Shift);
         };
         menu.Deactivated+=delegate{
             if(!automatic && !chip.IsMouseOver && !working)Collapse(false);
@@ -206,16 +176,16 @@ internal sealed class Dock {
         menu.PreviewMouseDown+=(s,e)=>{
             if(automatic && !working)automatic=false;
         };
-        timer.Tick+=Tick;timer.Start();
+        if(live){timer.Tick+=Tick;timer.Start();}
     }
     private static bool Dark(){
         return Convert.ToInt32(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1))==0;
     }
-    private void Colors(){
-        bool dark=Dark();
+    private void Colors(bool dark){
         if(view!=null && view.Dark==dark)return;
         view=new SelectionView(dark);
         trigger=view.Trigger(delegate{if(expanded)Collapse(true);else Open(false);});
+        view.ShowChoice(choice);
         visible=0;
     }
     private void Collapse(bool restore){
@@ -227,6 +197,11 @@ internal sealed class Dock {
     private bool Live(IntPtr fg,IntPtr host){
         return fg==host || (anchor!=null && anchor.Window==host && (fg==chip.Hwnd || fg==menu.Hwnd));
     }
+    private void Poll(DateTime now){
+        if(working)return;
+        if(!readingChoice && now>=nextChoice)RefreshChoice();
+        if(expanded && !readingList && now>=nextList)RefreshList();
+    }
     private async void Tick(object sender,EventArgs e) {
         var fg=Native.GetForegroundWindow();
         bool own=fg==chip.Hwnd || fg==menu.Hwnd;
@@ -234,19 +209,18 @@ internal sealed class Dock {
         if(!Native.Official(host)){Off();return;}
         if(anchor!=null && anchor.Window!=host)Off();
         var now=DateTime.UtcNow;
-        if(!reading && !working && (now-lastRefresh).TotalSeconds>5){
-            lastRefresh=now;reading=true;
-            try{SetModels(await Task.Run(()=>Picker.Models()));}catch{SetModels(new List<ModelRow>());}
-            finally{reading=false;}
-        }
+        Poll(now);
         if(locating || (now-lastLook).TotalMilliseconds<335 || !Live(Native.GetForegroundWindow(),host))return;
         locating=true;lastLook=now;
         try{
             Anchor spot=await Task.Run(()=>Anchor.Find(host));
             if(!Live(Native.GetForegroundWindow(),host))return;
-            if(spot==null || models.Count==0 || spot.ChipBounds.Left<spot.Host.Left+spot.Pixels(12)){Off();return;}
+            if(spot==null){Off();return;}
+            spot.ChipWidth=(int)trigger.Width;
+            if(spot.ChipBounds.Left<spot.Host.Left+spot.Pixels(12)){Off();return;}
             bool wasOpen=anchor!=null && anchor.Menu;
-            bool changed=anchor==null || spot.Button!=anchor.Button || spot.Popup!=anchor.Popup;
+            bool changed=anchor==null || spot.Button!=anchor.Button || spot.Popup!=anchor.Popup ||
+                spot.ChipWidth!=anchor.ChipWidth;
             anchor=spot;
             if(changed || !chip.IsVisible || chip.Content!=trigger)chip.Present(trigger,spot.ChipBounds,false);
             if(spot.Menu && !wasOpen && !expanded && !working)Open(true);
@@ -254,22 +228,61 @@ internal sealed class Dock {
             else if(expanded && (changed || visible==0))Place(false);
         }catch{Off();}finally{locating=false;}
     }
-    private void SetModels(List<ModelRow> next){
-        Colors();
-        var id=new JavaScriptSerializer().Serialize(next);
-        if(id==fingerprint)return;
-        fingerprint=id;models=next;visible=0;
-        if(models.Count==0)Off();
+    // A closed menu never launches the desktop worker. Poll the small shared
+    // preference off the UI thread so plugin-side choices are reflected here.
+    private async void RefreshChoice(){
+        readingChoice=true;
+        int started=revision;
+        try {
+            var result=await Task.Run(()=>Tuple.Create(followTheme && Dark(),picker.ReadChoice()));
+            if(started!=revision || working)return;
+            Colors(result.Item1);
+            ApplyChoice(result.Item2);
+        } catch {
+            if(started==revision && !working)ApplyChoice(null);
+        } finally {
+            readingChoice=false;
+            nextChoice=started==revision?DateTime.UtcNow+RefreshInterval:DateTime.MinValue;
+        }
+    }
+    private void ApplyChoice(Choice next){
+        if(choice==null?next==null:choice.Same(next))return;
+        choice=next;
+        view.ShowChoice(choice);
+        visible=0;
+        // Position is updated by the regular anchor pass, without activating
+        // another window or briefly drawing a button over the native control.
+    }
+    private async void RefreshList(){
+        readingList=true;
+        int started=revision;
+        string failure=null;
+        List<ModelRow> next;
+        try { next=await Task.Run(()=>picker.Models()); }
+        catch { next=new List<ModelRow>();failure="无法读取授权，请检查桌面端"; }
+        finally { readingList=false; }
+        if(!expanded || working || started!=revision)return;
+        nextList=DateTime.UtcNow+RefreshInterval;
+        string id=new JavaScriptSerializer().Serialize(next);
+        if(id==fingerprint && failure==notice)return;
+        fingerprint=id;models=next;notice=failure;visible=0;
+        Place(false);
     }
     private void Open(bool fromHost){
-        if(anchor==null||models.Count==0||working)return;
-        automatic=fromHost;expanded=true;visible=0;Place(!fromHost);
+        if(anchor==null || working)return;
+        automatic=fromHost;expanded=true;visible=0;revision++;
+        models=new List<ModelRow>();fingerprint=null;notice="正在读取授权…";
+        nextList=DateTime.MinValue;nextChoice=DateTime.MinValue;
+        Place(!fromHost);
+        if(expanded && !readingList)RefreshList();
+        if(!readingChoice)RefreshChoice();
     }
     // Keep the native popup completely unobstructed. On a narrow display the
     // user can still open the standalone custom menu from the composer.
     internal static Rectangle Position(Anchor spot,Rectangle area,bool side,int height){
         const int pad=SelectionView.Shadow;
         int margin=spot.Pixels(6), w=spot.Pixels(SelectionView.Width), h=spot.Pixels(height);
+        if(area.Width<w+margin*2 || area.Height<h+margin*2)return Rectangle.Empty;
         int x=spot.ChipBounds.Right-w, y=spot.Button.Top-h-spot.Pixels(8);
         if(side){
             x=spot.Popup.Left-w-spot.Pixels(8);y=spot.Popup.Top;
@@ -288,24 +301,33 @@ internal sealed class Dock {
         int maxRows=Math.Max(1,Math.Min(10,(int)((area.Height/anchor.Zoom-76)/SelectionView.Row)));
         if(visible!=maxRows){
             visible=maxRows;
-            view.Build(models,Launch,working,visible);
+            string status=notice;
+            if(String.IsNullOrEmpty(status) && choice!=null && models.Count>0){
+                if(choice.source=="standalone")status="独立配置 · "+choice.alias;
+                else if(!models.Any(choice.Matches))status="已选授权发生变化";
+            }
+            view.Build(models,choice,Choose,working,visible,status);
         }
-        var rect=Position(anchor,area,automatic,view.Height);
+        var rect=Position(anchor,area,automatic || anchor.Menu,view.Height);
         if(rect.IsEmpty){Collapse(false);return;}
         view.Active(!automatic);
         menu.Present(view.Frame,rect,activate);
     }
-    private async void Launch(ModelRow m){
-        if(working || !m.available || !expanded || !models.Contains(m))return;
-        working=true;automatic=false;visible=0;Place(false);
-        bool ok=false;
-        try{ok=(await Task.Run(()=>Picker.Call(m))).opened;}catch{}finally{working=false;}
-        if(ok)Collapse(false);
-        else if(expanded){
-            visible=0;Place(false);
-            view.Status("未打开对话，请检查模型授权");
+    private async void Choose(ModelRow row){
+        if(working || !expanded || (row==null?choice==null:!row.Available || !models.Contains(row)))return;
+        revision++;working=true;visible=0;Place(false);
+        try{
+            var saved=await Task.Run(()=>picker.Save(row));
+            ApplyChoice(saved);
+            Collapse(true);
+        }catch{
+            if(expanded)notice="保存失败，请核对授权";
+        }finally{
+            working=false;
+            nextChoice=DateTime.MinValue;
+            nextList=DateTime.UtcNow+RefreshInterval;
+            if(expanded){visible=0;Place(false);}
         }
-        lastRefresh=DateTime.MinValue;
     }
     [STAThread] static void Main(string[] args){
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
@@ -320,16 +342,18 @@ internal sealed class Dock {
                 lines.Add("Custom control "+spot.ChipBounds);
                 lines.Add("Menu width "+spot.Pixels(SelectionView.Width)+" row "+spot.Pixels(SelectionView.Row));
             }
-            lines.Add("Active custom models "+Picker.Models().Count);
+            lines.Add("Authorized collaborators "+new Picker().Models().Count);
             File.WriteAllLines(args[1],lines);
             return;
         }
         if(args.Length>=2 && args[0]=="--preview"){
-            Preview.Save(args[1],Picker.Models(),args.Skip(2).Contains("dark"),args.Skip(2).Contains("hover"));
+            Preview.Save(args[1],args.Skip(2).ToArray());
             return;
         }
         if(args.Length==2 && args[0]=="--test"){
-            Preview.Test(args[1]);return;
+            try{Preview.Test(args[1]);}
+            catch(Exception e){File.WriteAllText(args[1],"Offline checks failed: "+e);Environment.ExitCode=1;}
+            return;
         }
         bool start;
         using(var instance=new System.Threading.Mutex(true,@"Local\Orchester.ChatGPT.ModelDock.v1",out start)){
