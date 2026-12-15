@@ -62,7 +62,7 @@ fn inline_startup_and_resume_work_with_shortcuts_and_do_not_switch_buffers() {
     let home = temp_home("inline-home");
     let workspace = temp_home("inline-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let server = LoopbackResponses::start(vec!["ORIGINAL_REPLY","RESUMED_REPLY"].into_iter().map(|text| {
+    let server = LoopbackResponses::start(vec!["ORIGINAL_REPLY","RESUMED_REPLY", "BRANCH_REPLY"].into_iter().map(|text| {
         serde_json::json!({"status":"completed","output":[{"type":"message","role":"assistant",
             "content":[{"type":"output_text","text":text}]}]})
     }).collect());
@@ -114,8 +114,16 @@ fn inline_startup_and_resume_work_with_shortcuts_and_do_not_switch_buffers() {
     assert!(!contains(&output, b"\x1b[?1049l"));
     assert!(contains(&output, b"orchester resume s-"));
     let mut second = launch(&["resume", "--last", "Follow up"]);
-    second
+    let cursor = second
         .read_until(b"RESUMED_REPLY", COMMAND_TIMEOUT)
+        .unwrap();
+    second.write(b"/fork\r").unwrap();
+    let cursor = second
+        .read_until_since(cursor, b"independent conversation", COMMAND_TIMEOUT)
+        .unwrap();
+    second.write(b"Try another way\r").unwrap();
+    second
+        .read_until_since(cursor, b"BRANCH_REPLY", COMMAND_TIMEOUT)
         .unwrap();
     second.write(b"/quit\r").unwrap();
     let (code, output) = second.wait_for_exit(READY_TIMEOUT).unwrap();
@@ -123,8 +131,12 @@ fn inline_startup_and_resume_work_with_shortcuts_and_do_not_switch_buffers() {
     assert!(contains(&output, b"ORIGINAL_REPLY"));
     assert!(!contains(&output, b"inline-key-canary"));
     let requests = server.finish();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(String::from_utf8_lossy(&requests[1]).contains("ORIGINAL_REPLY"));
+    let last = String::from_utf8_lossy(&requests[2]);
+    assert!(last.contains("ORIGINAL_REPLY"));
+    assert!(last.contains("RESUMED_REPLY"));
+    assert!(last.contains("Try another way"));
     let _ = std::fs::remove_dir_all(home);
     let _ = std::fs::remove_dir_all(workspace);
 }

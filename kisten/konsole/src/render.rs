@@ -151,6 +151,37 @@ pub fn render_doctor(out: &mut impl Write, checks: &[AdapterAvailability]) -> st
     Ok(())
 }
 
+pub fn render_conversations(
+    out: &mut impl Write,
+    records: &[orchester_anwendung::SessionHistorySummary],
+    json: bool,
+) -> std::io::Result<()> {
+    for record in records {
+        if json {
+            let line = serde_json::json!({
+                "session_id": record.id,
+                "source": record.source,
+                "recorded_at_unix": record.recorded_at_unix,
+                "agent": record.agent,
+                "model": record.model,
+                "title": record.title,
+                "outcome": record.outcome,
+            });
+            writeln!(out, "{line}")?;
+        } else {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}",
+                outcome_word(record.outcome),
+                record.agent,
+                record.id,
+                compact_prompt(&crate::interactive::clean_transcript_text(&record.title))
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Render recorded sessions newest-first for humans.
 pub fn render_sessions(out: &mut impl Write, records: &[SessionRecord]) -> std::io::Result<()> {
     if records.is_empty() {

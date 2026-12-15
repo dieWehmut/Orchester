@@ -38,25 +38,39 @@ pub(crate) struct Turn {
 impl Turn {
     pub fn begin(
         previous: Option<&str>,
+        fork: bool,
         prompt: &str,
         model: Option<&str>,
         mut redactor: StreamingRedactor,
     ) -> Result<Self, CliError> {
         let history = history()?;
-        let records = previous
+        let mut records = previous
             .map(|id| history.conversation_context(id))
             .transpose()?
             .unwrap_or_default();
         let id = new_id();
+        // A fork's first persisted turn owns its inherited transcript. History
+        // normally skips context_records and restores the first user message
+        // from metadata. Begin at a complete user turn if the window was cut.
+        let (previous, first_prompt, skip) = if fork {
+            let start = records
+                .iter()
+                .position(|record| matches!(record, TranscriptRecord::User(_)))
+                .ok_or(CliError::Usage(
+                    "no user messages to fork in this conversation",
+                ))?;
+            records.drain(..start);
+            let TranscriptRecord::User(first) = &records[0] else {
+                unreachable!()
+            };
+            (None, first.as_str(), 0)
+        } else {
+            (previous, prompt, records.len())
+        };
         redactor.begin_response();
-        redactor.push(prompt);
-        let conversation = history.begin_conversation_turn(
-            &id,
-            previous,
-            redactor.finish(),
-            model,
-            records.len(),
-        )?;
+        redactor.push(first_prompt);
+        let conversation =
+            history.begin_conversation_turn(&id, previous, redactor.finish(), model, skip)?;
         Ok(Self {
             conversation,
             runtime_id: SessionHistory::planned_runtime_run_id(&id),
@@ -78,6 +92,24 @@ pub(crate) fn recent(limit: usize) -> Result<Vec<SessionHistorySummary>, CliErro
         );
         cursor = page.next_cursor;
         if cursor.is_none() || items.len() >= limit {
+            // The shared index stores seconds. Two CLI processes can finish
+            // in one second. Use the CLI run's finer timestamp for --last.
+            if let Some(latest) = items.first().map(|item| item.recorded_at_unix) {
+                let count = items
+                    .iter()
+                    .take_while(|item| item.recorded_at_unix == latest)
+                    .count();
+                if count > 1 {
+                    items[..count].sort_by_cached_key(|item| {
+                        let nanos = history.detail(&item.id).ok().and_then(|detail| {
+                            let id = &detail.run_ids.last()?.0;
+                            let stamp = id.strip_prefix("cli-")?.split('-').next()?;
+                            u128::from_str_radix(stamp, 16).ok()
+                        });
+                        std::cmp::Reverse(nanos)
+                    });
+                }
+            }
             items.truncate(limit);
             return Ok(items);
         }

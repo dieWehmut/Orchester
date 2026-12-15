@@ -36,6 +36,7 @@ pub enum HomeAction {
 pub enum SessionAction {
     Mention,
     New,
+    Fork,
     Clear,
     Transcript,
     Copy,
@@ -47,6 +48,7 @@ impl SessionAction {
         match self {
             Self::Mention => "/mention",
             Self::New => "/new",
+            Self::Fork => "/fork",
             Self::Clear => "/clear",
             Self::Transcript => "/transcript",
             Self::Copy => "/copy",
@@ -501,6 +503,7 @@ fn command_items(choices: &[AgentChoice]) -> Vec<CommandItem> {
             "insert a workspace path at the caret",
         ),
         (SessionAction::New, "start a new conversation"),
+        (SessionAction::Fork, "branch from this conversation"),
         (
             SessionAction::Clear,
             "clear the screen and keep conversation context",

@@ -208,6 +208,10 @@ pub(crate) async fn run(
                 "outside a Git repository, pass --skip-git-repo-check or use -C <DIR>",
             ));
         }
+        let fork = matches!(&args.command, Some(ExecCommand::Fork(_)));
+        if fork && agent.is_some() {
+            return Err(CliError::Usage("fork requires a native conversation"));
+        }
         let prompt = match args.command.take() {
             Some(ExecCommand::Review(review)) => {
                 if agent.is_some()
@@ -237,12 +241,12 @@ pub(crate) async fn run(
                     return Err(CliError::Usage("review exceeds the 32 KiB native turn limit, select a smaller commit"));
                 }
                 args.sandbox = Some(Sandbox::ReadOnly);
-                return native(&args, settings, prompt, None, &mut output).await;
+                return native(&args, settings, prompt, None, false, &mut output).await;
             }
-            Some(ExecCommand::Resume(selection)) => {
+            Some(ExecCommand::Resume(selection) | ExecCommand::Fork(selection)) => {
                 if resume.is_some() || args.prompt.is_some() {
                     return Err(CliError::Usage(
-                        "pass the session and follow-up after exec resume",
+                        "pass the session and follow-up after exec resume or exec fork",
                     ));
                 }
                 let (id, prompt) = if let Some(name) = &agent {
@@ -321,7 +325,7 @@ pub(crate) async fn run(
             }
             Ok(result.usage)
         } else {
-            native(&args, settings, prompt, resume, &mut output).await
+            native(&args, settings, prompt, resume, fork, &mut output).await
         }
     };
     match task
@@ -342,6 +346,7 @@ async fn native(
     settings: Settings,
     prompt: String,
     resume: Option<String>,
+    fork: bool,
     output: &mut Output,
 ) -> Result<Usage, CliError> {
     let paths = OrchesterPaths::discover()?;
@@ -369,6 +374,7 @@ async fn native(
     } else {
         let turn = conversation::Turn::begin(
             resume.as_deref(),
+            fork,
             &prompt,
             config.model.as_deref(),
             runtime.streaming_redactor(),

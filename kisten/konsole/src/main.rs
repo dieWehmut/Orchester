@@ -118,6 +118,7 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
         ));
     }
 
+    let fork = matches!(&command, Some(Command::Fork(_)));
     let prompt = match command {
         Some(Command::Completion { .. }) => unreachable!("handled before loading the workspace"),
         Some(Command::Update { check }) => {
@@ -147,13 +148,17 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
         Some(Command::Exec(args)) => {
             return exec::run(registry, args, settings, agent, json, resume).await;
         }
-        Some(Command::Resume(args)) => {
+        Some(Command::Resume(args) | Command::Fork(args)) => {
             if resume.is_some() {
                 return Err(CliError::Usage("pass a session id after resume"));
             }
             if !tty || json || agent.is_some() {
                 let args = args::ExecArgs {
-                    command: Some(args::ExecCommand::Resume(args)),
+                    command: Some(if fork {
+                        args::ExecCommand::Fork(args)
+                    } else {
+                        args::ExecCommand::Resume(args)
+                    }),
                     skip_git_repo_check: true,
                     ..Default::default()
                 };
@@ -166,6 +171,7 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
                 prompt,
                 no_alt_screen,
                 picker,
+                fork,
                 ..Default::default()
             };
             return run_terminal_interactive(registry, settings, startup).await;
@@ -210,10 +216,12 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
         }
         Some(Command::Sessions) => {
             let records = session_store().load()?;
+            let conversations = conversation::recent(usize::MAX)?;
             let mut out = io::stdout().lock();
+            render::render_conversations(&mut out, &conversations, json)?;
             if json {
                 render::render_sessions_json(&mut out, &records)?;
-            } else {
+            } else if conversations.is_empty() || !records.is_empty() {
                 render::render_sessions(&mut out, &records)?;
             }
             return Ok(ExitCode::SUCCESS);
@@ -312,6 +320,7 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
 struct Startup {
     prompt: Option<String>,
     conversation: Option<String>,
+    fork: bool,
     no_alt_screen: bool,
     picker: bool,
     agents: bool,
@@ -332,7 +341,7 @@ enum QueuedChatAction {
 #[derive(Debug, Clone)]
 enum OverlayAction {
     Mention(String),
-    Conversation(String),
+    Conversation(String, bool),
     ApprovePending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
     DenyPending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
     Close,
@@ -456,14 +465,19 @@ impl TerminalOverlay {
         overlay
     }
 
-    fn conversations(host: &SelfAgentHost) -> Result<Self, CliError> {
+    fn conversations(host: &SelfAgentHost, fork: bool) -> Result<Self, CliError> {
         let catalog = host.resume_catalog()?;
         let mut overlay = Self::resume(&catalog);
         let conversations = conversation::recent(100)?;
         if conversations.is_empty() {
+            if fork {
+                return Err(CliError::Usage(
+                    "no conversations to fork in this workspace",
+                ));
+            }
             return Ok(overlay);
         }
-        if catalog.entries.is_empty() {
+        if fork || catalog.entries.is_empty() {
             overlay.actions.clear();
             overlay.view.items.clear();
         }
@@ -474,12 +488,17 @@ impl TerminalOverlay {
                 .insert(0, OverlayItem::new(conversation.title, &conversation.id));
             overlay
                 .actions
-                .insert(0, OverlayAction::Conversation(conversation.id));
+                .insert(0, OverlayAction::Conversation(conversation.id, fork));
         }
         overlay.view.title = "Resume a conversation".into();
         overlay.view.description =
             "Recent conversations and unfinished runs in this workspace".into();
         overlay.view.footer = "↑/↓ select  ·  Enter resume  ·  Esc close".into();
+        if fork {
+            overlay.view.title = "Fork a conversation".into();
+            overlay.view.description = "Choose a conversation to branch from".into();
+            overlay.view.footer = "↑/↓ select  ·  Enter fork  ·  Esc close".into();
+        }
         Ok(overlay)
     }
 
@@ -912,6 +931,7 @@ fn load_model_effort_overlay(
 #[derive(Default)]
 struct TerminalChatState {
     conversation: Option<String>,
+    fork_on_submit: bool,
     last_reply: Option<String>,
     input: interactive::Composer,
     command_selected: usize,
@@ -926,7 +946,7 @@ struct TerminalChatState {
 }
 
 impl TerminalChatState {
-    fn open(&mut self, id: String) -> Result<(), CliError> {
+    fn open(&mut self, id: String, fork: bool) -> Result<(), CliError> {
         self.transcript = conversation::transcript(&id)?;
         self.input = interactive::Composer::default();
         self.last_reply = None;
@@ -944,6 +964,12 @@ impl TerminalChatState {
             }
         }
         self.conversation = Some(id);
+        self.fork_on_submit = fork;
+        if fork {
+            self.append_transcript(TranscriptEntry::status(
+                "Your next message starts an independent conversation.",
+            ));
+        }
         self.scroll_offset = 0;
         self.overlay = None;
         Ok(())
@@ -967,8 +993,16 @@ impl TerminalChatState {
                     parent: None,
                 });
             }
+            SessionAction::Fork => {
+                let id = self
+                    .conversation
+                    .clone()
+                    .ok_or(CliError::Usage("send a message before forking"))?;
+                self.open(id, true)?;
+            }
             SessionAction::New => {
                 self.conversation = None;
+                self.fork_on_submit = false;
                 self.transcript.clear();
                 self.last_reply = None;
                 self.scroll_offset = 0;
@@ -1120,6 +1154,7 @@ impl TerminalChatState {
     fn queue_resume(&mut self, handle: String) {
         self.overlay = None;
         self.conversation = None;
+        self.fork_on_submit = false;
         self.append_transcript(TranscriptEntry::status("Resuming selected run..."));
         self.pending
             .push_back(QueuedChatAction::Turn(ModelTurnRequest::Resume(handle)));
@@ -1271,6 +1306,7 @@ async fn await_model_turn(
     let history = if let ModelTurnRequest::Prompt(prompt) = &turn {
         let next = match conversation::Turn::begin(
             state.conversation.as_deref(),
+            state.fork_on_submit,
             prompt,
             Some(model_status),
             self_agent.streaming_redactor()?,
@@ -1283,6 +1319,7 @@ async fn await_model_turn(
             }
         };
         state.conversation = Some(next.conversation);
+        state.fork_on_submit = false;
         (next.records, Some(next.runtime_id))
     } else {
         (Vec::new(), None)
@@ -1427,10 +1464,10 @@ async fn run_terminal_interactive(
     let mut model_stale = false;
 
     if let Some(id) = startup.conversation {
-        state.open(id)?;
+        state.open(id, startup.fork)?;
     }
     if startup.picker {
-        state.overlay = Some(TerminalOverlay::conversations(&self_agent)?);
+        state.overlay = Some(TerminalOverlay::conversations(&self_agent, startup.fork)?);
     }
     if startup.agents {
         state.queue_action(interactive::HomeAction::AgentCenter);
@@ -1530,8 +1567,8 @@ async fn run_terminal_interactive(
                             }
                         }
                         OverlayAction::Resume(handle) => state.queue_resume(handle),
-                        OverlayAction::Conversation(id) => {
-                            if let Err(error) = state.open(id) {
+                        OverlayAction::Conversation(id, fork) => {
+                            if let Err(error) = state.open(id, fork) {
                                 state.overlay = Some(TerminalOverlay::error("Resume", &error));
                             }
                         }
@@ -1934,11 +1971,12 @@ async fn run_terminal_interactive(
                                 });
                             }
                             WorkspaceCommand::Resume => {
-                                state.overlay =
-                                    Some(match TerminalOverlay::conversations(&self_agent) {
+                                state.overlay = Some(
+                                    match TerminalOverlay::conversations(&self_agent, false) {
                                         Ok(overlay) => overlay,
                                         Err(error) => TerminalOverlay::error(&label, &error),
-                                    });
+                                    },
+                                );
                             }
                             WorkspaceCommand::Model(ModelCommand::Show) => {
                                 state.overlay = Some(match self_agent.model_catalog() {
@@ -2210,6 +2248,7 @@ async fn run_line_interactive_with_host(
     let mut received_input = false;
     let mut had_error = false;
     let mut conversation = None;
+    let mut fork = false;
     let mut initial_agent = loop {
         let Some(line) = interactive::read_startup_line(&mut input)? else {
             return Ok(if had_error {
@@ -2223,7 +2262,21 @@ async fn run_line_interactive_with_host(
         received_input = true;
         match interactive::parse_home_action(&line, &choices) {
             interactive::HomeAction::Session(command) => match command {
-                SessionAction::New => conversation = None,
+                SessionAction::New => {
+                    fork = false;
+                    conversation = None;
+                }
+                SessionAction::Fork => {
+                    if conversation.is_some() {
+                        fork = true;
+                        writeln!(
+                            io::stdout(),
+                            "Your next message starts an independent conversation."
+                        )?;
+                    } else {
+                        writeln!(io::stdout(), "Send a message before forking.")?;
+                    }
+                }
                 SessionAction::Mention => {
                     writeln!(io::stdout(), "/mention requires an interactive terminal.")?
                 }
@@ -2301,11 +2354,13 @@ async fn run_line_interactive_with_host(
                 let run = async {
                     let turn = conversation::Turn::begin(
                         conversation.as_deref(),
+                        fork,
                         &prompt,
                         self_agent.model_label().ok().as_deref(),
                         self_agent.streaming_redactor()?,
                     )?;
                     conversation = Some(turn.conversation);
+                    fork = false;
                     self_agent
                         .submit_conversation_narrated(
                             prompt,

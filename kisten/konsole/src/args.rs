@@ -98,6 +98,9 @@ pub enum Command {
     /// Resume a conversation by id or title, show the picker, or use --last.
     Resume(ResumeArgs),
 
+    /// Start an independent conversation from a previous native session.
+    Fork(ResumeArgs),
+
     /// Run one adapter with a prompt.
     Run(RunArgs),
 
@@ -174,6 +177,8 @@ pub enum Color {
 pub enum ExecCommand {
     /// Continue a conversation by id, title or --last.
     Resume(ResumeArgs),
+    /// Branch off a native conversation by id, title or --last.
+    Fork(ResumeArgs),
     /// Review a Git patch in read-only mode.
     Review(ReviewArgs),
 }

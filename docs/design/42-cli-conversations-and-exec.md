@@ -11,10 +11,13 @@ orchester agents
 orchester resume
 orchester resume --last
 orchester resume "<session-id>" "继续检查边界情况"
+orchester fork --last "换一种思路试试"
+orchester sessions --json
 ```
 
 - 直接带提示词启动会话会自动提交第一轮，完成后可以继续提问。使用 `--no-alt-screen` 可以保留主终端的滚动记录。
 - `resume` 在终端中打开当前工作区的会话选择器。可以传入会话 ID 或完整标题。标题重复时请使用 ID。退出会话时会显示可复制的恢复命令。
+- `fork` 选定来源后，发送第一条消息才会生成新会话 ID。输入 `/fork` 可以从当前会话分支，后续提问不会改动原会话。`sessions` 同时列出当前工作区的原生会话和已记录的适配器会话。
 - 原生会话复用桌面端的历史数据库。后续请求读取最近的对话和已配对的工具记录，沿用运行时的 64 条记录上限。未完成任务仍由 `/resume` 的运行恢复入口处理。
 - 在无交互终端中，直接传入提示词会执行一轮。无参数的管道仍支持原有逐行交互命令。
 
@@ -43,6 +46,7 @@ orchester exec "说明当前代码结构"
 "对照下面的日志定位原因" | orchester e -
 git diff | orchester exec "总结这些改动" --json -o answer.txt
 orchester exec resume --last "有哪些测试缺失？" --json
+orchester exec fork --last "只考虑另一种解法" --json
 orchester exec resume "<session-id>" "继续" --json
 orchester exec --ephemeral --skip-git-repo-check -s read-only "给出建议"
 orchester exec -p fast "使用命名模型配置"

@@ -199,6 +199,48 @@ fn exec_resume_reuses_public_id_and_supplies_real_prior_messages() {
 }
 
 #[test]
+fn fork_keeps_inherited_turns_without_mutating_the_original() {
+    let fixture = Fixture::new(&[
+        "root reply",
+        "child reply",
+        "child follow-up",
+        "root follow-up",
+    ]);
+    let run = |args: &[&str]| {
+        lines(
+            &fixture
+                .command()
+                .args(["-C", "project", "--json"])
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    let original = run(&["exec", "root question"]);
+    let root = original[0]["thread_id"].as_str().unwrap();
+    let child = run(&["exec", "fork", "--last", "child question"]);
+    let branch = child[0]["thread_id"].as_str().unwrap();
+    assert_ne!(root, branch);
+    let sessions = run(&["sessions"]);
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["session_id"], branch);
+    assert_eq!(sessions[1]["session_id"], root);
+    assert_eq!(
+        run(&["resume", "--last", "child again"])[0]["thread_id"],
+        branch
+    );
+    assert_eq!(run(&["resume", root, "root again"])[0]["thread_id"], root);
+    let requests = fixture.finish();
+    for text in ["root question", "root reply", "child question"] {
+        assert_eq!(requests[1].matches(text).count(), 1);
+        assert_eq!(requests[2].matches(text).count(), 1);
+    }
+    assert!(requests[2].contains("child reply"));
+    assert!(requests[3].contains("root reply"));
+    assert!(!requests[3].contains("child"));
+}
+
+#[test]
 fn ephemeral_exec_preserves_the_workspace_and_separates_progress() {
     let fixture = Fixture::new(&["plain response"]);
     let result = fixture
