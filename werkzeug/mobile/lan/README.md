@@ -7,7 +7,7 @@
 1. 使用 Windows 上的 Node.js 22 或更新版本、PowerShell、Ubuntu-22.04 和 WSL 的 localhost 转发。四个已构建的仓库默认位于 WSL 的 `~/project`。启动器会调用 Orchester 仓库的 `werkzeug/mobile/lan/hosts.sh`。
 2. 将本目录复制到 Windows 本地目录，在该目录运行 `npm ci --omit=dev` 安装离线生成二维码所需的依赖。双击 `Open.cmd` 后，电脑列出可用的 IPv4 地址和配对信息。只在本机交互终端查看配对码，避免录屏或转发。
 3. 首次使用时按 5，确认 Windows 管理员提示。两条规则限定当前 Node 程序、四个 TCP 端口、一个 UDP 端口、当前直连局域网子网和 Tailscale 地址段。网络发生变化时先按 6 停服，再打开启动器并按 5 更新范围。按 7 可删除本工具创建的两条规则。
-4. 按 1 查看状态和配对信息。Orchester、Entwurf、Selbstlauf 分别按 2、3、4 获取新码。Entwurf 换码会重启手机服务并断开旧连接。Sandkasten 使用单独的访问令牌，重启该服务后会更换。按 0 关闭窗口并保持服务运行，按 6 停止全部手机服务。重启电脑后再次运行启动器。
+4. 按 1 查看状态和配对信息。Orchester、Entwurf、Selbstlauf 分别按 2、3、4 获取新码。换码仅替换尚未使用的邀请，已连接的手机可继续使用。Entwurf 需要包含 `--pairing-stdin` 的新版 `entwurf-mobile`。Sandkasten 使用单独的访问令牌，重启该服务后会更换。按 0 关闭窗口并保持服务运行，按 6 停止全部手机服务。重启电脑后再次运行启动器。
 
 | 应用 | 手机 TCP 端口 | WSL 回环端口 | 手机可访问的服务 |
 | --- | --- | --- | --- |

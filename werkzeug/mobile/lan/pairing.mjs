@@ -101,8 +101,10 @@ export async function servePanel(req,res,app,links,online,readPanel=worker) {
   try{
     pending.add(app);
     const info=await readPanel(app,renew);
-    if(info.expired)return reply(410,{error:'expired'});
-    const payload=buildPayload(app,ip,info.code,info.expiresAt);
+    if(app==='Entwurf' && info.restartRequired===true)return reply(409,{error:'legacy_host'});
+    const now=Date.now();
+    if(info.expired||info.expiresAt<=now)return reply(410,{error:'expired'});
+    const payload=buildPayload(app,ip,info.code,info.expiresAt,now);
     const qr=qrcode(0,'M');
     qr.addData(JSON.stringify(payload),'Byte');qr.make();
     const n=qr.getModuleCount(),cells=[];

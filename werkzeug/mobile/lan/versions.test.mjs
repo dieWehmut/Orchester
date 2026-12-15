@@ -45,10 +45,10 @@ test('select keeps stable desktop releases and ranks them by semver',()=>{
 
 test('checkDesktop compares against the shipped version and pins the request',async()=>{
   const calls=[];
-  const fetchImpl = async (url,options)=>{ calls.push([url,options]); return json([tag('0.1.14'),tag('0.1.13')]); };
+  const fetchImpl = async (url,options)=>{ calls.push([url,options]); return json([tag('9.9.9'),tag('0.1.13')]); };
   const result = await checkDesktop('Orchester',{ fetch:fetchImpl, ...fresh() });
-  assert.deepEqual(result,{ current:'0.1.13', latest:'0.1.14', available:true,
-    url:'https://github.com/dieWehmut/Orchester/releases/tag/desktop-v0.1.14', published:'2026-12-01T00:00:00Z' });
+  assert.deepEqual(result,{ current:installed.Orchester, latest:'9.9.9', available:true,
+    url:'https://github.com/dieWehmut/Orchester/releases/tag/desktop-v9.9.9', published:'2026-12-01T00:00:00Z' });
   assert.equal(calls.length,1);
   assert.equal(calls[0][0],'https://api.github.com/repos/dieWehmut/Orchester/releases?per_page=100');
   assert.equal(calls[0][1].redirect,'error');
@@ -62,16 +62,16 @@ test('checkDesktop compares against the shipped version and pins the request',as
 });
 
 test('checkDesktop trusts a Windows file version only when it parses as semver',async()=>{
-  const fetchImpl = async()=>json([tag('0.1.14')]);
-  const four = await checkDesktop('Orchester',{ fetch:fetchImpl, ...fresh(), detect:()=>'0.1.14.0' });
+  const fetchImpl = async()=>json([tag('9.9.9')]);
+  const four = await checkDesktop('Orchester',{ fetch:fetchImpl, ...fresh(), detect:()=>'9.9.9.0' });
   assert.equal(four.current,installed.Orchester);
   assert.equal(four.available,true);
-  const clean = await checkDesktop('Orchester',{ fetch:fetchImpl, ...fresh(), detect:()=>'0.1.14' });
-  assert.equal(clean.current,'0.1.14');
+  const clean = await checkDesktop('Orchester',{ fetch:fetchImpl, ...fresh(), detect:()=>'9.9.9' });
+  assert.equal(clean.current,'9.9.9');
   assert.equal(clean.available,false);
   const junk = await checkDesktop('Entwurf',{ ...fresh(), detect:()=>'garbage',
-    fetch:async()=>json([{ ...tag('0.1.2'), html_url:'https://github.com/dieWehmut/Entwurf/releases/tag/desktop-v0.1.2' }]) });
-  assert.equal(junk.current,'0.1.1');
+    fetch:async()=>json([{ ...tag('9.9.8'), html_url:'https://github.com/dieWehmut/Entwurf/releases/tag/desktop-v9.9.8' }]) });
+  assert.equal(junk.current,installed.Entwurf);
   assert.equal(junk.available,true);
 });
 

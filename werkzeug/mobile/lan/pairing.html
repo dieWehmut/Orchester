@@ -50,13 +50,12 @@ dialog{border:1px solid var(--line);border-radius:18px;color:var(--ink);backgrou
 <button id="check"><svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 1 2.5 5.8M4 5v7h7"/></svg><span>检查更新</span></button></div>
 <div id="more" role="status" hidden></div>
 </section>
-<dialog id="confirm"><h2>生成新配对码</h2><p>Entwurf 会重新启动手机服务，当前手机连接会断开。项目和任务会保留。</p><div class="row"><button id="cancel">取消</button><button class="primary" id="confirmRenew">断开并换码</button></div></dialog>
 </main>
 <script nonce="__NONCE__">
 'use strict';
 const ctx=__INIT__, $=id=>document.getElementById(id);
 const token=ctx.app==='Sandkasten';
-const labels={Orchester:'0.1.13',Entwurf:'0.1.1',Selbstlauf:'0.9.6',Sandkasten:'0.1.1'};
+const labels={Orchester:'0.1.14',Entwurf:'0.1.2',Selbstlauf:'0.9.6',Sandkasten:'0.1.1'};
 if(ctx.embed){document.body.className='embed';document.querySelector('header').hidden=true;}
 document.title=ctx.app+' · 手机配对';$('heading').textContent=document.title;
 $('title').textContent=ctx.app+' · 连接电脑';
@@ -115,7 +114,13 @@ async function reveal(renew=false){
     $('copy').hidden=false;$('view').textContent='隐藏';open=true;until=expiresAt;updateClock();
   }catch(e){
     if(id!==round)return;
-    note(e.message==='expired'?'配对码已过期，请点「换一个码」。':e.message==='used'?'已有手机使用了这个码，请换一个码。':'无法读取配对信息，请重新打开此页或确认电脑端服务正在运行。',true);
+    const messages=new Map([
+      ['expired','配对码已过期，请点「换一个码」。'],
+      ['used','已有手机使用了这个码，请换一个码。'],
+      ['legacy_host','旧版 Entwurf 手机服务需要重启才能换码。请更新电脑端手机服务，确认其他设备已完成操作后，在本机终端执行 bash hosts.sh refresh Entwurf。'],
+      ['busy','正在读取配对信息，请稍后再试。'],
+    ]);
+    note(messages.get(e.message)||'无法读取配对信息，请重新打开此页或确认电脑端服务正在运行。',true);
   }finally{if(id===round){busy=false;$('view').disabled=$('renew').disabled=false}}
 }
 $('view').onclick=()=>{if(open){hide();note('配对信息已隐藏。')}else reveal()};
@@ -123,8 +128,7 @@ $('preview').onclick=()=>{if(!open)reveal()};
 $('preview').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('preview').click()}};
 $('ips').onchange=()=>{hide();note('已切换地址，请重新显示二维码。')};
 $('copy').onclick=async()=>{if(!open)return;try{await navigator.clipboard.writeText($('pin').textContent);$('copy').textContent='已复制';setTimeout(()=>$('copy').textContent='复制',1300)}catch{note('无法访问剪贴板，请选中配对信息手动复制。')}};
-$('renew').onclick=()=>ctx.app==='Entwurf'?$('confirm').showModal():reveal(true);
-$('cancel').onclick=()=>$('confirm').close();$('confirmRenew').onclick=()=>{$('confirm').close();reveal(true)};
+$('renew').onclick=()=>reveal(true);
 $('check').onclick=async()=>{
  const b=$('check'),label=b.querySelector('span'),panel=$('more');b.disabled=true;b.setAttribute('aria-busy','true');
  label.textContent='检查中…';panel.hidden=true;

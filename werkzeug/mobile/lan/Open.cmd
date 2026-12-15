@@ -13,7 +13,7 @@ call :run codes
 echo.
 echo   1. Show addresses and codes
 echo   2. New Orchester code
-echo   3. Restart Entwurf to renew code (disconnects its current sessions)
+echo   3. Renew Entwurf pairing code (keeps connected phones)
 echo   4. New Selbstlauf code
 echo   5. Enable scoped Windows firewall rules (administrator)
 echo   6. Stop mobile services

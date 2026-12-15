@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # WSL Bash + Linux Python 3.9+ (stdlib only). Never relay backend output.
 # start/status exit 0 iff every selected backend owns its loopback listener.
-# refresh Entwurf/Sandkasten restarts that backend and ends its current session.
+# Current invitation hosts rotate in place. An older Entwurf requires explicit restart.
 set -euo pipefail
 umask 077
 apps=(Orchester Entwurf Sandkasten Selbstlauf)
@@ -161,8 +161,16 @@ def launch_spec(app, env):
                       '--allow-root', Path(env['LAN_PROJECT_ROOT']).resolve(),
                       '--bind', HOST, '--port', port]
     if app == 'Entwurf':
-        return root, [root/'target/debug/entwurf-mobile', '--root',
-                      root/'artifacts/mobile-projects', '--port', port]
+        binary = root/'target/debug/entwurf-mobile'
+        args = [binary, '--root', root/'artifacts/mobile-projects', '--port', port]
+        # Version 0.1.1 printed an invitation at startup only. Probe the
+        # selected binary before opening an invitation-control pipe.
+        help_text = subprocess.run([binary, '--help'], cwd=root, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=4, check=False)
+        if help_text.returncode == 0 and b'--pairing-stdin' in help_text.stdout:
+            args.append('--pairing-stdin')
+        return root, args
     if app == 'Sandkasten':
         if any(listeners(18082)) or os.path.lexists(TOKEN):
             raise HostError('legacy port or credential already in use')
@@ -227,7 +235,7 @@ class Backend:
         stdin = subprocess.DEVNULL
         child = None
         try:
-            if self.app == 'Orchester':
+            if self.app == 'Orchester' or '--pairing-stdin' in args:
                 os.mkfifo(self.fifo, 0o600)
                 # Linux O_RDWR holds the write end open across shell exits.
                 stdin = os.open(self.fifo, os.O_RDWR)
@@ -235,7 +243,7 @@ class Backend:
                 child = subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True,
                                          stdin=stdin, stdout=log, stderr=log)
             self.record = dict(pid=child.pid, start=birth(child.pid), instance=instance,
-                               launched=int(time.time()))
+                               launched=int(time.time()), invitation_pipe=stdin >= 0)
             self.save()
             deadline = time.monotonic() + 15
             while child.poll() is None and time.monotonic() < deadline:
@@ -294,8 +302,22 @@ class Backend:
         finally:
             client.close()
 
+    def legacy_entwurf(self):
+        if self.app != 'Entwurf':
+            return False
+        if 'invitation_pipe' in self.record:
+            return not self.record['invitation_pipe']
+        # Existing records predate the capability bit. Only a managed FIFO
+        # and the timestamped message together identify the new protocol.
+        return not self.fifo.is_fifo() or self.entwurf_code() is None
+
     def refresh(self):
-        if self.app == 'Orchester':
+        if self.legacy_entwurf():
+            # Only an explicit terminal refresh can stop a legacy host.
+            self.stop()
+            self.start()
+            return
+        if self.app in ('Orchester', 'Entwurf'):
             offset = self.log.stat().st_size
             fd = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             try:
@@ -303,20 +325,26 @@ class Backend:
             finally:
                 os.close(fd)
             for _ in range(40):
-                if self.orchester_code(offset):
+                if (self.entwurf_code(offset) if self.app == 'Entwurf' else self.orchester_code(offset)):
                     return
                 time.sleep(.05)
             raise HostError('pair command timed out')
         if self.app == 'Selbstlauf':
             self.watchdog(True)
         else:
-            # Entwurf and Sandkasten issue credentials only at startup.
+            # Sandkasten issues credentials only at startup.
             self.stop()
             self.start()
 
     def orchester_code(self, offset=0):
         pairs = re.findall(r'"pairing_code"\s*:\s*"([a-f0-9]{12})",\s*'
                            r'"pairing_expires_at"\s*:\s*(\d+)', self.output(offset))
+        if pairs:
+            return pairs[-1][0], int(pairs[-1][1])
+
+    def entwurf_code(self, offset=0):
+        pairs = re.findall(r'Pairing code: (\d{6}) \(expires in \d+ seconds\) expires_at=(\d+)',
+                           self.output(offset))
         if pairs:
             return pairs[-1][0], int(pairs[-1][1])
 
@@ -329,10 +357,15 @@ class Backend:
                 raise HostError('code unavailable')
             code, expires = pair
         elif self.app == 'Entwurf':
-            match = re.search(r'Pairing code: (\d{6}) \(expires in (\d+) seconds\)', self.output())
-            if not match:
-                raise HostError('code unavailable')
-            code, expires = match[1], self.record['launched'] + int(match[2])
+            pair = self.entwurf_code()
+            if pair:
+                code, expires = pair
+            else:
+                legacy = re.search(r'Pairing code: (\d{6}) \(expires in (\d+) seconds\)', self.output())
+                if not legacy or not self.legacy_entwurf():
+                    raise HostError('code unavailable')
+                code = legacy[1]
+                expires = self.record['launched'] + int(legacy[2])
         else:
             code, expires = self.watchdog(False)
             if not re.fullmatch(r'[0-9]{6}', code):
@@ -340,6 +373,9 @@ class Backend:
         return code, expires
 
     def panel(self, rotate):
+        legacy = self.legacy_entwurf()
+        if rotate and legacy:
+            return json.dumps({'restartRequired': True})
         if rotate:
             if self.app == 'Sandkasten':
                 raise HostError('restart required')
@@ -348,8 +384,9 @@ class Backend:
         valid_until = min(expires if expires is not None else float('inf'), time.time() + 300)
         if valid_until <= time.time():
             # Rotating these apps' expired codes preserves existing devices.
-            # Entwurf needs a restart, so keep its explicit confirmation.
-            if not rotate and self.app in ('Orchester', 'Selbstlauf'):
+            if legacy:
+                return json.dumps({'restartRequired': True})
+            if not rotate and self.app in ('Orchester', 'Selbstlauf', 'Entwurf'):
                 return self.panel(True)
             return json.dumps({'expired': True})
         return json.dumps({'code': code, 'expiresAt': int(valid_until * 1000)})

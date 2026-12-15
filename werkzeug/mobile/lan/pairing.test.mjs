@@ -132,3 +132,22 @@ test('only an intentional local reveal can recover a stopped backend',async()=>{
   }
   assert.equal((await panel(desktop('/pairing/show',{}, {remoteAddress:IP}))).status,404);
 });
+
+test('a legacy Entwurf host needs explicit migration without leaking stale codes',async()=>{
+  const request={...req('Entwurf',{}, {'x-orchester-desktop':'pairing-v1','x-pairing-address':IP}),
+    method:'POST',url:'/pairing/renew'};
+  for(const [data,expected,statusCode] of [
+    [{restartRequired:true},'legacy_host',409],
+    [{expiresAt:Date.now()-1},'expired',410],
+    [{expired:true},'expired',410],
+  ]){
+    let status,body;
+    const response={writeHead(value){status=value},end(json){body=JSON.parse(json)}};
+    await servePanel(request,response,'Entwurf',[{address:IP}],true,async(app,renew)=>{
+      assert.equal(app,'Entwurf');assert.equal(renew,true);
+      return {code:codes.Entwurf,...data};
+    });
+    assert.equal(status,statusCode);
+    assert.deepEqual(body,{error:expected});
+  }
+});

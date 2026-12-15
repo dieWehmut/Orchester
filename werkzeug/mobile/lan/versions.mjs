@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 
 // Versions this machine publishes next. Windows file versions may override these.
-export const installed = { Orchester:'0.1.13', Entwurf:'0.1.1', Sandkasten:'0.1.1', Selbstlauf:'0.9.6' };
+export const installed = { Orchester:'0.1.14', Entwurf:'0.1.2', Sandkasten:'0.1.1', Selbstlauf:'0.9.6' };
 const LIMIT = 1024*1024, TIMEOUT = 5000, TTL = 300000;
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
 
