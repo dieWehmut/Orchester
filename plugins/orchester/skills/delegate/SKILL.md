@@ -1,26 +1,26 @@
 ---
 name: delegate
-description: 仅在用户明确要求通过 Orchester 指派协作者、演示委派或管理已有任务时使用。普通写作、审阅和咨询不触发委派。
+description: 仅在用户明确要求通过 Orchester 为当前 Windows Codex 对话指派只读子任务、演示委派或管理已有任务时使用。普通写作、审阅和咨询不触发委派。
 ---
 
 # Orchester 只读委派
 
-留在原 Codex 会话中，使用 `orchester` 服务。只有用户明确指派才可调用 `delegate`。仅查询名单、进度、结果或取消时，直接办理该项，不创建任务。
+仅用于当前 Windows Codex 对话中的只读子任务。留在原 Codex 对话中使用 `orchester` 服务。只有用户明确指派才可调用 `delegate`。仅查询名单、进度、结果或取消时，直接办理该项，不创建任务。主模型和官方 GPT 仍在客户端原菜单选择。
 
-用户想查看自定义模型与官方 GPT，或选模型新建聊天时，使用 `model-picker` 技能。协作者名单与新聊天的模型目录分开管理。
+用户想查看、设置或清除默认协作者时，使用 `model-picker` 技能。
 
 ## 确认接收方和材料
 
-1. 调用 `list_collaborators({})`，从 `collaborators` 核对用户指定的别名、服务商和模型。真实服务的 `keyConfigured` 只表示本机发现了凭据。为 false 时，`source: orchester` 的条目在 Orchester 模型设置中检查系统凭据，其他条目检查用户环境变量并重启应用。不要向用户索取密钥。目标不明确时先请用户选择。目标不可用时说明原因，未经确认不换服务。
-2. 在本机 Orchester 的「设置 → 提供商 → ChatGPT 协作」中增删协作者。重新列出名单即可刷新。可选的手工配置在 `~/.orchester/providers.json`，可由 `ORCHESTER_CONFIG` 指定。两个配置文件都不存在时提供 `mock-author` 和 `mock-reviewer`。对 `simulated: true` 的协作者，预览和结果均标明“本地模拟，未调用真实模型”。仅用于用户指定的演示，不能冒充真实审稿或代替不可用的服务。
-3. 提交前逐项预览目标（别名、服务商、模型及可见的目标主机）、任务、实际选段、附件摘录和输入版本。说明调用次数、输入规模、已知的输出上限、预算及计费来源。估算与实测分开，未知费用明确标注。外发前须获得用户对目标、范围和用量的确认，保留工具审批提示。拒绝或未确认时不发送。
+1. 调用 `list_collaborators({})` 获取 `collaborators` 和当前默认协作者 `selected`。按别名、服务商、模型和目标站点核对接收方。`keyConfigured` 只说明本机找到了凭据。目标不明确时先请用户选择。目标不可用时说明原因，不自动改用其他服务商。
+2. 协作者由用户在本机 Orchester 设置中管理，重新列出名单即可刷新。独立版使用 `~/.orchester/providers.json` 或 `ORCHESTER_CONFIG` 指定的文件，仅允许通过 `ORCHESTER_*_KEY` 环境变量提供凭据。桌面版授权仍由系统管理。未配置真实来源时可用 `mock-author` 和 `mock-reviewer`。对 `simulated: true` 的协作者，预览和结果均标明“本地模拟，未调用真实模型”。仅用于用户指定的演示，不能冒充真实审稿或代替不可用的服务。不要请求凭据。
+3. 提交前逐项预览目标（别名、服务商、模型及可见的目标主机）、任务、实际选段、附件摘录和输入版本。说明调用次数、输入规模、已知的输出上限、预算及计费来源。估算与实测分开，未知费用明确标注。用户已明确给出同一目标、任务及选段时沿用其授权。否则外发前须获得用户对目标、范围和用量的确认，并保留工具审批提示。拒绝或未确认时不发送。
 4. 只发送获准的最少文本，不转发整个会话、无关文件、密钥或登录信息。由服务使用独立凭据，不读取、提取或复用 ChatGPT/Codex 官方凭据，不修改账号或全局模型。协作者仅可只读分析，不授予终端、文件写入、审批或继续委派的权限。
 
-收到 `list_required`、`stale_selection` 或 `unknown_alias` 时重新列出名单并核对目标，不能自动重试。收到 `duplicate_alias` 时提示用户修改重名的别名。主模型由用户在提供商设置中独立选择。委派工具不切换主模型，也不代用户开放主模型权限。
+`delegate` 是唯一实际外发调用。省略 `alias` 前，核对 `selected` 中的来源、别名和模型标识。缺少默认时返回 `selection_required`。收到 `stale_selection`、`unknown_alias` 或 `list_required` 时重新核对名单，不能自行重试或改派。收到 `duplicate_alias` 时提示修改重名的别名。访问被拒时报告原因，不改用其他配置。
 
 ## 提交与跟踪
 
-- 每个目标单独调用 `delegate({alias, task, material, inputVersion})`，无输入版本时省略 `inputVersion`。返回的 `jobId` 和 `status` 是任务回执。两人并行时分别提交两次，拿到第一份回执就提交第二项，无需等第一项完成。按别名和输入版本分别记录任务号。
+- 每个目标单独调用 `delegate({task, material, alias?, inputVersion?})`。无输入版本时省略 `inputVersion`。返回的 `jobId` 和 `status` 是任务回执。两人并行时分别提交两次，拿到第一份回执就提交第二项，无需等第一项完成。按别名和输入版本分别记录任务号。
 - 用 `get_progress({jobId})` 查询进度。`running` 时适当间隔再查，`succeeded` 后用 `get_result({jobId})` 取回 `output`。用户要求取消时，只对指定任务调用 `cancel({jobId})`，核对返回状态。状态未知时不自动重发。
 - 遇到 `failed`、`timed_out` 或 `cancelled` 时停止轮询该项，说明原因并保留其他任务和结果。只重试用户点名的失败或超时项，重新预览并确认后提交，记录新任务号。若 A 成功、B 失败，只重试 B，沿用已批准的 B 材料和版本，不把 A 的结果转给 B。
 
