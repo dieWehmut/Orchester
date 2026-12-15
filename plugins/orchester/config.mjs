@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -53,8 +54,13 @@ function parseConfig(config) {
     const origin = destination(endpoint);
     check(!origins.has(apiKeyEnv) || origins.get(apiKeyEnv) === origin);
     origins.set(apiKeyEnv, origin);
-    const info = { alias, role, provider, model, protocol, simulated: false, destination: origin, maxTokens, timeoutMs };
-    return [alias, { info, endpoint, apiKeyEnv }];
+    // A changed endpoint (including its path) is a new destination even if
+    // the visible alias is reused. Neither the key nor its value is persisted.
+    const identity = [alias, provider, protocol, model, endpoint, role, maxTokens, timeoutMs];
+    const modelId = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+    const info = { alias, role, provider, model, protocol, simulated: false, source: 'standalone',
+      destination: origin, maxTokens, timeoutMs };
+    return [alias, { info, endpoint, apiKeyEnv, modelId }];
   }));
 }
 

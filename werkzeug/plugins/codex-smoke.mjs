@@ -10,7 +10,6 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fakeWorker } from '../../plugins/orchester/test/worker-fixture.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const codex = process.env.CODEX_BIN || 'codex';
@@ -50,7 +49,7 @@ async function host(t, env, cleanup) {
     }
   }
   const info = await rpc('initialize', {
-    clientInfo: { name: 'orchester_smoke', version: '0.3.0' }, capabilities: { experimentalApi: true },
+    clientInfo: { name: 'orchester_smoke', version: '0.4.0' }, capabilities: { experimentalApi: true },
   });
   t.diagnostic(info.userAgent);
   send({ method: 'initialized' });
@@ -69,12 +68,13 @@ async function host(t, env, cleanup) {
   const { data } = await rpc('mcpServerStatus/list', { threadId, detail: 'full' });
   const server = data.find(s => s.name === 'orchester');
   assert.deepEqual(Object.keys(server.tools).sort(),
-    ['cancel', 'delegate', 'get_progress', 'get_result', 'list_collaborators',
-      'model_picker', 'open_model_chat', 'refresh_model_picker']);
+    ['cancel', 'clear_collaborator', 'delegate', 'get_progress', 'get_result', 'list_collaborators',
+      'model_picker', 'refresh_model_picker', 'set_collaborator']);
   const uri = server.tools.model_picker._meta.ui.resourceUri;
   assert.match(uri, /^ui:\/\/orchester\//);
   assert.deepEqual(server.tools.refresh_model_picker._meta.ui, { visibility: ['app'] });
-  assert.deepEqual(server.tools.open_model_chat._meta.ui, { visibility: ['app'] });
+  assert.deepEqual(server.tools.delegate.inputSchema.required, ['task', 'material']);
+  assert.equal(server.tools.open_model_chat, undefined);
   assert.equal(server.resources.length, 1);
   assert.equal(server.resources[0].uri, uri);
   const { contents } = await rpc('mcpServer/resource/read', { threadId, server: server.name, uri });
@@ -83,8 +83,8 @@ async function host(t, env, cleanup) {
   const picker = await rpc('mcpServer/tool/call', {
     threadId, server: server.name, tool: 'model_picker', arguments: {},
   });
-  assert.equal(picker.isError, true);
-  assert.deepEqual(JSON.parse(picker.content[0].text), { error: 'desktop_unavailable' });
+  assert.ok(!picker.isError);
+  assert.deepEqual(JSON.parse(picker.content[0].text).models.map(m => m.alias), ['A', 'B']);
   return async (tool, args = {}) => {
     const reply = await rpc('mcpServer/tool/call', {
       threadId, server: server.name, tool, arguments: args,
@@ -111,9 +111,27 @@ test('installed plugin serves a picker and delegates in one ephemeral Codex thre
   const env = {
     CODEX_HOME: home, HOME: home, USERPROFILE: home, PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: home, APPDATA: home,
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: 'localhost,127.0.0.1',
     ORCHESTER_CONFIG: join(home, 'providers.json'),
     ORCHESTER_SLOT1_KEY: 'fake-key-A', ORCHESTER_SLOT2_KEY: 'fake-key-B',
   };
+  // Some builds preconnect when a thread starts. Keep even those probes on
+  // loopback and fail if selecting a collaborator causes a primary model turn.
+  let primaryTurns = 0;
+  const primary = http.createServer((req, res) => {
+    if (req.method === 'POST') primaryTurns++;
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"models":[]}');
+  });
+  primary.listen(0, '127.0.0.1');
+  await once(primary, 'listening');
+  cleanup.push(() => { primary.close(); primary.closeAllConnections(); });
+  env.OPENAI_BASE_URL = 'http://127.0.0.1:' + primary.address().port + '/v1';
+  writeFileSync(join(home, 'config.toml'), [
+    'model_provider = "fixture"', 'check_for_update_on_startup = false',
+    '[model_providers.fixture]', 'name = "Fixture"', 'wire_api = "responses"',
+    'base_url = "' + env.OPENAI_BASE_URL + '"', 'requires_openai_auth = false',
+    'supports_websockets = false', '',
+  ].join('\n'));
   const calls = { A: [], B: [] };
   const collaborators = {};
   let first;
@@ -147,17 +165,25 @@ test('installed plugin serves a picker and delegates in one ephemeral Codex thre
   }
   writeFileSync(env.ORCHESTER_CONFIG, JSON.stringify({ collaborators }));
   const call = await host(t, env, cleanup);
-  if (process.platform !== 'win32') {
-    const worker = fakeWorker(home);
-    const model = { provider: 'openai', model: 'gpt-test', label: 'GPT Test', detail: 'OpenAI', available: true };
-    worker.respond({ models: [{ ...model, token: 'fake-key-private' }] });
-    assert.deepEqual(await call('model_picker'), { models: [model] });
-    worker.respond({ models: [] });
-    assert.deepEqual(await call('refresh_model_picker'), { models: [] });
-    assert.deepEqual(worker.calls(), [{ op: 'picker' }, { op: 'picker' }]);
-  }
-  assert.deepEqual((await call('list_collaborators')).collaborators.map(c => c.alias), ['A', 'B']);
-  const start = alias => call('delegate', { alias, task: '只读', material: '选段' + alias, inputVersion: 'v1' });
+  const original = await call('model_picker');
+  assert.equal(original.selected, null);
+  const firstModel = original.models[0];
+  assert.ok(firstModel.available && firstModel.source === 'standalone');
+  writeFileSync(env.ORCHESTER_CONFIG, JSON.stringify({ collaborators: { B: collaborators.B } }));
+  assert.deepEqual((await call('refresh_model_picker')).models.map(m => m.alias), ['B']);
+  writeFileSync(env.ORCHESTER_CONFIG, JSON.stringify({ collaborators }));
+  assert.equal((await call('refresh_model_picker')).models.length, 2);
+  const choice = { source: 'standalone', alias: 'A', model_id: firstModel.model };
+  assert.deepEqual(await call('set_collaborator', { model: firstModel.model }), { selected: true, ...choice });
+  const saved = join(home, '.orchester', 'collaborator.json');
+  assert.deepEqual(JSON.parse(readFileSync(saved)), { version: 1, ...choice });
+  const inventory = await call('list_collaborators');
+  assert.deepEqual(inventory.selected, choice);
+  assert.deepEqual(inventory.collaborators.map(c => c.alias), ['A', 'B']);
+  assert.equal(calls.A.length + calls.B.length, 0, 'selection must not start a model turn');
+  const start = alias => call('delegate', {
+    ...(alias === 'A' ? {} : { alias }), task: '只读', material: '选段' + alias, inputVersion: 'v1',
+  });
   async function result({ jobId }) {
     for (let i = 0; i < 120; i++) {
       if ((await call('get_progress', { jobId })).status !== 'running') return call('get_result', { jobId });
@@ -172,6 +198,9 @@ test('installed plugin serves a picker and delegates in one ephemeral Codex thre
   assert.equal((await result(b)).error, 'provider_http_503');
   assert.equal((await result(await start('B'))).output, '审稿完成');
   assert.deepEqual(await result(a), draft);
+  assert.deepEqual(await call('clear_collaborator'), { cleared: true });
+  assert.equal((await call('model_picker')).selected, null);
+  assert.equal(primaryTurns, 0, 'the primary Codex provider must not receive a turn');
   assert.equal(calls.A.length, 1);
   assert.equal(calls.B.length, 2);
   for (const [alias, requests] of Object.entries(calls)) {

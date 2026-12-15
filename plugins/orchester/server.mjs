@@ -1,17 +1,12 @@
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { loadCollaborators } from './config.mjs';
+import { createCatalog } from './catalog.mjs';
 import { createDelegation, tools as delegationTools } from './delegation.mjs';
 import { callPicker, pickerResource, pickerTools } from './picker.mjs';
 
 const tools = [...delegationTools, ...pickerTools];
-let collaborators;
-try {
-  collaborators = loadCollaborators();
-} catch {
-  // Remain discoverable, but fail closed without revealing the config path or contents.
-}
-const service = createDelegation(collaborators);
+const catalog = createCatalog();
+const service = createDelegation(catalog);
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 let version;
 
@@ -41,7 +36,7 @@ async function handle(line) {
     version = versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0];
     return reply({
       protocolVersion: version, capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: 'orchester', version: '0.3.0' },
+      serverInfo: { name: 'orchester', version: '0.4.0' },
     });
   }
   // Newer hosts probe for discovery before falling back to the initialize handshake.
@@ -71,7 +66,7 @@ async function handle(line) {
   }
   const args = params.arguments === undefined ? {} : params.arguments;
   const data = pickerTools.some(tool => tool.name === params.name)
-    ? await callPicker(params.name, args)
+    ? await callPicker(params.name, args, catalog)
     : await service.call(params.name, args);
   const result = {
     content: [{ type: 'text', text: JSON.stringify(data) }],

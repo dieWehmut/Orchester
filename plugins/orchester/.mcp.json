@@ -22,7 +22,10 @@
         "delegate": {
           "approval_mode": "prompt"
         },
-        "open_model_chat": {
+        "set_collaborator": {
+          "approval_mode": "prompt"
+        },
+        "clear_collaborator": {
           "approval_mode": "prompt"
         }
       }

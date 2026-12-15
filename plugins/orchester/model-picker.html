@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>选择模型 · Orchester</title>
+  <title>选择协作者 · Orchester</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -63,7 +63,7 @@
     label:has(:disabled) { color: var(--muted); cursor: default }
     label span { overflow-wrap: anywhere; font-weight: 500 }
     small { font-size: 12px; color: var(--muted); max-width: 42%; overflow-wrap: anywhere; margin-left: auto; text-align: right }
-    input {
+    input[type=radio] {
       appearance: none;
       flex: 0 0 16px;
       scroll-margin-block: 46px 12px;
@@ -88,17 +88,26 @@
     #info:empty { display: none }
     p.error { color: light-dark(#b42318, #ffaaa5) }
     p.success { color: var(--accent) }
-    #open {
-      width: 100%;
-      margin-top: 9px;
+    .actions { display: flex; gap: 8px; margin-top: 10px }
+    #clear { border: 1px solid var(--line); padding: 7px 14px; white-space: nowrap }
+    #clear:enabled:hover { background: var(--fill) }
+    #clear:disabled { color: var(--muted) }
+    #save {
+      flex: 1;
       background: var(--ink);
       color: var(--paper);
       font-weight: 500;
       min-height: 38px;
     }
-    #open:disabled { color: var(--muted); background: var(--fill) }
-    #open:enabled:hover { opacity: .86 }
-    #open:focus-visible { outline-offset: 2px }
+    #save:disabled { color: var(--muted); background: var(--fill) }
+    #save:enabled:hover { opacity: .86 }
+    #save:focus-visible { outline-offset: 2px }
+    .choice { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px }
+    .choice small { max-width: none; margin-left: 0; font-weight: 400; text-align: left }
+    .badge { color: var(--accent); font-size: 12px; white-space: nowrap }
+    #current { text-align: left; padding: 1px 17px 8px }
+    #search { font: inherit; margin: 0 15px 8px; padding: 6px 10px; color: inherit; border: 1px solid var(--line); background: var(--fill); border-radius: 10px }
+    #search:focus-visible { outline: 2px solid var(--accent) }
     @media (max-width: 280px) { header span { display: none } }
     @media (forced-colors: active) { input { appearance: auto } }
   </style>
@@ -106,7 +115,7 @@
 <body>
   <main aria-labelledby="title">
     <header>
-      <h1 id="title">选择模型</h1>
+      <h1 id="title">选择协作者</h1>
       <span>每 3 秒刷新</span>
       <button id="refresh" aria-label="立即刷新" title="立即刷新" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -115,11 +124,16 @@
         </svg>
       </button>
     </header>
+    <p id="current">未设置默认协作者</p>
+    <input type="search" id="search" placeholder="搜索别名、模型或服务商" aria-label="搜索协作者" hidden>
     <div id="menu" role="radiogroup" aria-labelledby="title"></div>
-    <p id="info" role="status">正在读取模型…</p>
+    <p id="info" role="status">正在读取协作者…</p>
     <footer>
-      <p id="status" role="status">将在新聊天中打开，当前对话保持不变。</p>
-      <button id="open" disabled>在 ChatGPT 中新建</button>
+      <p id="status" role="status">只在你明确委派后发送指定内容，主模型保持不变。</p>
+      <div class="actions">
+        <button id="clear" disabled>清除默认</button>
+        <button id="save" disabled>设为默认协作者</button>
+      </div>
     </footer>
   </main>
   <script>
@@ -128,16 +142,24 @@
     const info = document.getElementById('info');
     const statusLine = document.getElementById('status');
     const refreshButton = document.getElementById('refresh');
-    const openButton = document.getElementById('open');
+    const saveButton = document.getElementById('save');
+    const clearButton = document.getElementById('clear');
+    const current = document.getElementById('current');
+    const search = document.getElementById('search');
     const errors = {
-      desktop_unavailable: '无法连接 Orchester 桌面端，请检查应用是否可用。',
-      codex_unavailable: '无法打开 ChatGPT，请检查桌面应用。',
-      stale_selection: '所选模型已失效，请重新选择。',
-      invalid_arguments: '模型信息无效，请刷新后重新选择。',
+      desktop_unavailable: '无法连接 Orchester 桌面端，请检查本机安装。',
+      access_denied: '访问被拒绝，请检查本机权限。',
+      invalid_config: '无法读取配置，请检查 providers.json 和桌面端授权。',
+      duplicate_alias: '协作者别名重复，请为每个模型设置不同的别名。',
+      missing_or_invalid_key: '此协作者缺少可用凭据，请检查本机配置。',
+      stale_selection: '所选协作者已失效，请重新选择。',
+      invalid_arguments: '协作者信息无效，请刷新后重新选择。',
     };
-    let ready = false, reading = false, opening = false, visible = true, receivedInitial = false;
-    let models = [], selected;
-    const key = item => item.provider + ':' + item.model;
+    let ready = false, reading = false, saving = false, visible = true, receivedInitial = false;
+    let models = [], selected, saved, stale = false, haveData = false;
+    const key = item => item.source + ':' + item.model;
+    const active = item => item && saved && saved.source === item.source &&
+      saved.alias === item.alias && saved.model_id === item.model;
 
     function show(element, text, state = '') {
       if (element.textContent !== text) element.textContent = text;
@@ -145,52 +167,84 @@
     }
 
     function controls() {
-      refreshButton.disabled = !ready || reading || opening;
-      openButton.disabled = !ready || !selected || opening;
-      menu.inert = opening;
+      const blocked = !ready || reading || saving;
+      refreshButton.disabled = blocked;
+      saveButton.disabled = blocked || !selected || active(selected);
+      clearButton.disabled = blocked || (!saved && !stale);
+      menu.inert = saving;
+      search.disabled = saving;
+      show(current, saved ? '当前默认协作者为「' + saved.alias + '」' :
+        stale ? '原协作者已失效，请重新选择或清除默认。' : '未设置默认协作者', stale ? 'error' : '');
     }
 
-    function render(items) {
+    function render() {
       const focused = menu.contains(document.activeElement) ? document.activeElement.value : null;
       const scroll = menu.scrollTop;
       const sections = [];
       let restore;
-      for (const [provider, heading] of [['orchester', 'Orchester 自定义'], ['openai', '官方 GPT']]) {
-        const group = items.filter(item => item.provider === provider);
+      search.hidden = models.length < 7;
+      if (search.hidden) search.value = '';
+      const query = search.value.trim().toLowerCase();
+      const filtered = models.filter(item =>
+        [item.label, item.alias, item.detail, item.destination].join(' ').toLowerCase().includes(query));
+      for (const [source, heading] of [['desktop', 'Orchester 桌面授权'], ['standalone', '独立配置']]) {
+        const group = filtered.filter(item => item.source === source);
         if (!group.length) continue;
         const section = document.createElement('section');
         const title = document.createElement('h2');
-        title.id = provider;
+        title.id = source;
         title.textContent = heading;
-        section.setAttribute('aria-labelledby', provider);
+        section.setAttribute('aria-labelledby', source);
         section.append(title);
         for (const item of group) {
           const row = document.createElement('label');
           const label = document.createElement('span');
           const detail = document.createElement('small');
+          const host = document.createElement('small');
           const radio = document.createElement('input');
-          label.textContent = item.label;
-          detail.textContent = item.available ? item.detail : item.detail + ' · 暂不可用';
+          label.className = 'choice';
+          label.textContent = item.label === item.alias ? item.alias : item.alias + ' · ' + item.label;
+          detail.textContent = item.detail;
+          host.textContent = item.destination + (item.available ? '' : ' · 缺少凭据');
+          label.append(detail, host);
           radio.type = 'radio';
           radio.name = 'model';
           radio.value = key(item);
           radio.disabled = !item.available;
-          radio.checked = item === selected;
+          radio.checked = item === selected || (!selected && active(item));
           if (radio.value === focused) restore = radio;
           radio.onchange = () => {
             selected = item;
-            show(statusLine, '将使用「' + item.label + '」新建聊天。');
+            show(statusLine, active(item) ? '已是默认协作者。' :
+              '选择「' + item.alias + '」只保存本机偏好，不发送内容。');
             controls();
           };
-          row.append(label, detail, radio);
+          row.append(label);
+          if (active(item)) {
+            const badge = document.createElement('span');
+            badge.className = 'badge';
+            badge.textContent = '默认';
+            row.append(badge);
+          }
+          row.append(radio);
           section.append(row);
         }
         sections.push(section);
+      }
+      if (query && !filtered.length) {
+        const message = document.createElement('p');
+        message.textContent = '没有匹配的协作者。';
+        sections.push(message);
       }
       menu.replaceChildren(...sections);
       menu.scrollTop = scroll;
       restore?.focus({ preventScroll: true });
     }
+    search.oninput = () => {
+      selected = undefined;
+      render();
+      controls();
+    };
 
     const pending = new Map();
     let sequence = 0, origin, timer, sizeObserver, visibilityObserver;
@@ -227,40 +281,53 @@
     }
 
     function update(result) {
-      let next = [];
+      let next = [], choice = null, invalid = false;
       try {
         const data = unpack(result);
         if (!Array.isArray(data.models) || data.models.some(item =>
-          !['orchester', 'openai'].includes(item?.provider) || typeof item.available !== 'boolean' ||
-          ![item.model, item.label, item.detail].every(field => typeof field === 'string')
+          !['desktop', 'standalone'].includes(item?.source) || typeof item.available !== 'boolean' ||
+          ![item.model, item.alias, item.label, item.detail, item.destination].every(field => typeof field === 'string')
         )) throw new Error('invalid_result');
         next = data.models;
-        show(info, next.length ? '' : '暂无模型，请检查 Orchester 设置。');
+        if (data.selected && !next.some(item => item.source === data.selected.source &&
+            item.alias === data.selected.alias && item.model === data.selected.model_id)) {
+          next = [];
+          throw new Error('invalid_result');
+        }
+        choice = data.selected ?? null;
+        invalid = data.staleSelection === true;
+        const message = data.desktopUnavailable ? '未安装 Orchester 桌面端，桌面授权暂不可用。' : '';
+        show(info, next.length ? message :
+          message + '将 providers.json 放入用户目录的 .orchester 文件夹，或在桌面端授权协作者。');
       } catch (error) {
-        show(info, errors[error.message] ?? '读取模型失败，请重试。', 'error');
+        show(info, errors[error.message] ?? '读取协作者失败，请重试。', 'error');
       }
-      // Keep the existing nodes and focus on unchanged polling responses.
-      if (JSON.stringify(next) === JSON.stringify(models)) return;
+      // Preserve focus and keyboard position across identical poll responses.
+      if (haveData && invalid === stale && JSON.stringify([next, choice]) === JSON.stringify([models, saved])) return;
+      haveData = true;
       models = next;
+      saved = choice;
+      stale = invalid;
       if (selected) {
         selected = models.find(item => item.available && key(item) === key(selected) &&
-          item.label === selected.label && item.detail === selected.detail);
+          item.label === selected.label && item.alias === selected.alias &&
+          item.detail === selected.detail && item.destination === selected.destination);
         if (!selected) show(statusLine, errors.stale_selection, 'error');
       }
-      render(models);
+      render();
       controls();
     }
 
     async function refresh() {
-      if (!ready || reading || opening || !visible || document.hidden) return;
+      if (!ready || reading || saving || !visible || document.hidden) return;
       reading = true;
       controls();
       try {
         const result = await request('tools/call', { name: 'refresh_model_picker', arguments: {} });
         receivedInitial = true; // Ignore delayed snapshots after a live refresh.
-        if (ready && !opening) update(result);
+        if (ready && !saving) update(result);
       } catch {
-        if (ready && !opening) update(null);
+        if (ready && !saving) update(null);
       } finally {
         reading = false;
         controls();
@@ -268,28 +335,38 @@
     }
 
     refreshButton.onclick = refresh;
-    openButton.onclick = async event => {
-      if (!event.isTrusted || !ready || !selected || opening || !visible || document.hidden) return;
-      opening = true;
-      const { provider, model } = selected;
+    async function save(event, clear) {
+      if (!event.isTrusted || !ready || reading || saving || !visible || document.hidden) return;
+      if (clear ? !saved && !stale : !selected || active(selected)) return;
+      saving = true;
       controls();
-      show(statusLine, '请在 ChatGPT 中确认新建聊天…');
+      show(statusLine, '正在等待确认…');
+      const choice = selected;
       try {
-        const result = await request('tools/call', {
-          name: 'open_model_chat', arguments: { provider, model },
-        }, 90000);
-        if (unpack(result)?.opened !== true) throw new Error('unknown');
-        show(statusLine, '已在 ChatGPT 中新建聊天。', 'success');
+        const result = unpack(await request('tools/call', {
+          name: clear ? 'clear_collaborator' : 'set_collaborator',
+          arguments: clear ? {} : { model: choice.model },
+        }, 90000));
+        if (!ready) return;
+        if (clear ? result?.cleared !== true : result?.selected !== true ||
+            result.alias !== choice.alias || result.source !== choice.source || result.model_id !== choice.model) {
+          throw new Error('unknown');
+        }
+        saved = clear ? null : { source: result.source, alias: result.alias, model_id: result.model_id };
+        stale = false;
+        show(statusLine, clear ? '已清除默认协作者。' :
+          '已保存「' + saved.alias + '」。可在当前对话中委派任务。', 'success');
       } catch (error) {
-        show(statusLine, errors[error.message] ?? '未确认新建结果，请先检查 ChatGPT。', 'error');
+        show(statusLine, errors[error.message] ?? '未确认保存结果，请刷新后核对。', 'error');
       } finally {
-        opening = false;
+        saving = false;
         selected = undefined;
-        const checked = menu.querySelector(':checked');
-        if (checked) checked.checked = false;
+        render();
         controls();
       }
-    };
+    }
+    saveButton.onclick = event => save(event, false);
+    clearButton.onclick = event => save(event, true);
 
     function applyContext(context) {
       const root = document.documentElement.style;
@@ -323,7 +400,7 @@
         applyContext(data.params);
       } else if (ready && data.method === 'ui/notifications/tool-cancelled') {
         stop();
-        show(info, '已取消选择模型。');
+        show(info, '已取消选择协作者。');
       } else if (data.method === 'ui/resource-teardown') {
         stop();
         if (data.id !== undefined) post({ id: data.id, result: {} });
@@ -335,7 +412,7 @@
       window.addEventListener('message', receive);
       const result = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'orchester-model-picker', version: '0.3.0' },
+        appInfo: { name: 'orchester-model-picker', version: '0.4.0' },
         appCapabilities: { availableDisplayModes: ['inline'] },
       });
       applyContext(result.hostContext);
@@ -358,7 +435,7 @@
     window.addEventListener('pagehide', stop, { once: true });
     start().catch(() => {
       stop();
-      show(info, '无法连接选择器，请查看对话中的模型列表。', 'error');
+      show(info, '无法连接选择器，请查看对话中的协作者列表。', 'error');
     });
   </script>
 </body>

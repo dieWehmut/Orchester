@@ -10,7 +10,7 @@ const example = join(import.meta.dirname, '..', 'providers.example.json');
 
 test('example aliases expose destinations and limits without key names or paths', () => {
   const collaborators = loadCollaborators(example);
-  assert.deepEqual([...collaborators.keys()], ['author', 'reviewer']);
+  assert.deepEqual([...collaborators.keys()], ['author', 'analyst', 'reviewer']);
   for (const { info, endpoint } of collaborators.values()) {
     assert.equal(info.simulated, false);
     assert.equal(info.destination, new URL(endpoint).origin);

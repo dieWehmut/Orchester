@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fakeWorker } from './worker-fixture.mjs';
 
 async function client(t, collaborators, keys = {}, protocolVersion = '2025-11-25') {
   const home = mkdtempSync(join(tmpdir(), 'orchester-mcp-'));
@@ -70,14 +69,14 @@ async function client(t, collaborators, keys = {}, protocolVersion = '2025-11-25
   const init = await rpc('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(init.result.protocolVersion, protocolVersion);
   assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
-  assert.deepEqual(init.result.serverInfo, { name: 'orchester', version: '0.3.0' });
+  assert.deepEqual(init.result.serverInfo, { name: 'orchester', version: '0.4.0' });
   send({ method: 'notifications/initialized' });
   return { call, rpc, result, send, read, home, stdin: child.stdin };
 }
 
 const request = { alias: 'mock-reviewer', task: '请审稿', material: '选段一\n数字 42' };
 
-test('one picker resource, app-only data tools and mandatory chat approval', async t => {
+test('one picker resource, app-only polling and explicit preferences without chat creation', async t => {
   const { rpc, call } = await client(t);
   const { tools } = (await rpc('tools/list')).result;
   const { resources } = (await rpc('resources/list')).result;
@@ -89,15 +88,18 @@ test('one picker resource, app-only data tools and mandatory chat approval', asy
   const picker = tools.find(t => t.name === 'model_picker');
   assert.equal(picker._meta.ui.resourceUri, uri);
   assert.equal(picker.annotations.readOnlyHint, true);
-  for (const name of ['refresh_model_picker', 'open_model_chat']) {
+  assert.deepEqual(tools.find(t => t.name === 'refresh_model_picker')._meta.ui, { visibility: ['app'] });
+  assert.deepEqual(tools.find(t => t.name === 'delegate').inputSchema.required, ['task', 'material']);
+  for (const name of ['set_collaborator', 'clear_collaborator']) {
     const tool = tools.find(t => t.name === name);
-    assert.deepEqual(tool._meta.ui, { visibility: ['app'] });
-    assert.equal(tool.annotations.readOnlyHint, name === 'refresh_model_picker');
+    assert.equal(tool.annotations.readOnlyHint, false);
+    assert.equal(tool.annotations.openWorldHint, false);
   }
   const read = name => readFileSync(join(import.meta.dirname, '..', name), 'utf8');
-  assert.equal(JSON.parse(read('.codex-plugin/plugin.json')).version, '0.3.0');
+  assert.equal(JSON.parse(read('.codex-plugin/plugin.json')).version, '0.4.0');
   const config = JSON.parse(read('.mcp.json')).mcpServers.orchester;
-  assert.equal(config.tools.open_model_chat.approval_mode, 'prompt');
+  assert.equal(config.tools.set_collaborator.approval_mode, 'prompt');
+  assert.equal(config.tools.clear_collaborator.approval_mode, 'prompt');
   assert.equal(config.tools.delegate.approval_mode, 'prompt');
   const { contents } = (await rpc('resources/read', { uri })).result;
   assert.equal(contents.length, 1);
@@ -108,39 +110,17 @@ test('one picker resource, app-only data tools and mandatory chat approval', asy
   assert.deepEqual((await rpc('resources/templates/list')).result.resourceTemplates, []);
   assert.equal((await rpc('resources/read', { uri, path: '/file' })).error.code, -32602);
   assert.equal((await rpc('resources/read', { uri: 'file:///private' })).error.code, -32002);
-  assert.deepEqual(await call('model_picker'), { error: 'desktop_unavailable' });
-  assert.deepEqual(await call('open_model_chat', { model: 'gpt-test', provider: 'openai', path: 'x' }),
-    { error: 'invalid_arguments' });
+  assert.deepEqual((await call('model_picker')).models, []);
+  assert.equal((await rpc('tools/call', { name: 'open_model_chat', arguments: {} })).error.code, -32602);
+  assert.doesNotMatch(contents[0].text, /open_model_chat|新建聊天/);
 });
-
-test('legacy text picker uses the fixed worker pipe independently of delegation config',
-  { skip: process.platform === 'win32' && 'POSIX stand-in for the Windows executable' }, async t => {
-    const { home, call, send } = await client(t, { bad: {} }, { ORCHESTER_SLOT1_KEY: 'fake-secret' }, '2025-03-26');
-    const { respond, calls } = fakeWorker(home);
-    const choice = { provider: 'openai', model: 'gpt-test' };
-    const model = { ...choice, label: 'GPT Test', detail: 'OpenAI', available: true };
-    const chat = { opened: true, threadId: '00000000-0000-4000-a000-000000000001' };
-    respond({ models: [{ ...model, token: 'fake-secret' }] });
-    assert.deepEqual(await call('model_picker'), { models: [model] });
-    respond({ models: [] });
-    assert.deepEqual(await call('refresh_model_picker'), { models: [] });
-    send({ method: 'tools/call', params: { name: 'open_model_chat', arguments: choice } });
-    respond({ ...chat, path: 'fake-secret' });
-    assert.deepEqual(await call('open_model_chat', choice), chat);
-    for (const error of ['codex_unavailable', 'stale_selection', 'invalid_arguments', 'private']) {
-      respond({ error });
-      assert.deepEqual(await call('open_model_chat', choice), { error: error === 'private' ? 'desktop_unavailable' : error });
-    }
-    assert.deepEqual(calls(),
-      [{ op: 'picker' }, { op: 'picker' }, ...Array(5).fill({ op: 'open_chat', ...choice })]);
-  });
 
 test('stdio discovery and deterministic local jobs with separate provenance', async t => {
   const { call, rpc, result } = await client(t);
   const { tools } = (await rpc('tools/list')).result;
   assert.deepEqual(tools.map(tool => tool.name),
     ['list_collaborators', 'delegate', 'get_progress', 'get_result', 'cancel',
-      'model_picker', 'refresh_model_picker', 'open_model_chat']);
+      'model_picker', 'refresh_model_picker', 'set_collaborator', 'clear_collaborator']);
   assert.ok(tools.every(tool => !tool.inputSchema.additionalProperties));
   const { collaborators } = await call('list_collaborators');
   assert.deepEqual(collaborators.map(c => c.alias), ['mock-author', 'mock-reviewer']);
@@ -225,6 +205,91 @@ function expectedBody({ task, material }) {
     messages: [{ role: 'user', content: JSON.stringify({ task, material }) }],
   };
 }
+
+test('standalone picker hot-reloads the file, persists an exact selection and delegates only approved text', async t => {
+  const a = await endpoint(t, 'A', 'responses');
+  const b = await endpoint(t, 'B', 'openai');
+  const { call, home, result, send } = await client(t, { test: { invalid: 'hidden' } }, keys, '2025-03-26');
+  const file = join(home, 'providers.json');
+  const pref = join(home, '.orchester', 'collaborator.json');
+  const save = entry => writeFileSync(file, JSON.stringify({ collaborators: { review: entry } }));
+  const input = { task: 'check', material: 'this paragraph' };
+  assert.deepEqual(await call('model_picker'), { error: 'invalid_config' });
+  save(a.config);
+  const menu = await call('refresh_model_picker');
+  assert.equal(menu.models.length, 1);
+  const [{ model, source, alias, available }] = menu.models;
+  assert.match(model, /^[a-f0-9]{64}$/);
+  assert.equal(source, 'standalone');
+  assert.equal(available, true);
+  assert.doesNotMatch(JSON.stringify(menu), /ORCHESTER_|\/v1\/responses/);
+  assert.deepEqual(await call('delegate', input), { error: 'selection_required' });
+  send({ method: 'tools/call', params: { name: 'set_collaborator', arguments: { model } } });
+  assert.equal((await call('model_picker')).selected, null);
+  const choice = { source, alias, model_id: model };
+  assert.deepEqual(await call('set_collaborator', { model }), { selected: true, ...choice });
+  assert.deepEqual(JSON.parse(readFileSync(pref)), { version: 1, ...choice });
+  assert.deepEqual((await call('list_collaborators')).selected, choice);
+  assert.equal(a.count() + b.count(), 0);
+  const job = await call('delegate', input);
+  const { body, res } = await a.receive();
+  assert.deepEqual(JSON.parse(body.input), input);
+  save(b.config);
+  const after = await call('refresh_model_picker');
+  assert.equal(after.selected, null);
+  assert.equal(after.staleSelection, true);
+  assert.notEqual(after.models[0].model, model);
+  assert.deepEqual(await call('set_collaborator', { model }), { error: 'stale_selection' });
+  assert.deepEqual(await call('delegate', input), { error: 'stale_selection' });
+  assert.deepEqual(await call('delegate', { alias, ...input }), { error: 'stale_selection' });
+  assert.equal(b.count(), 0);
+  writeFileSync(file, 'invalid UTF-8 or JSON');
+  assert.deepEqual(await call('delegate', input), { error: 'invalid_config' });
+  res.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'done' }] }] }));
+  assert.equal((await result(job.jobId)).output, 'done');
+  assert.deepEqual(await call('clear_collaborator'), { cleared: true });
+  save(b.config);
+  assert.equal((await call('list_collaborators')).selected, null);
+  assert.deepEqual(await call('delegate', input), { error: 'selection_required' });
+  assert.equal(a.count(), 1);
+  assert.equal(b.count(), 0);
+});
+
+test('external choices are re-read and exact source, alias and model id must all match', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const { call, home } = await client(t, { review: a.config }, keys);
+  const [{ model }] = (await call('model_picker')).models;
+  await call('set_collaborator', { model });
+  const pref = join(home, '.orchester', 'collaborator.json');
+  const saved = JSON.parse(readFileSync(pref));
+  for (const change of [{ source: 'desktop' }, { alias: 'other' }, { model_id: 'c'.repeat(64) },
+    { version: 2 }, { key: keys.ORCHESTER_A_KEY }]) {
+    writeFileSync(pref, JSON.stringify({ ...saved, ...change }));
+    const menu = await call('refresh_model_picker');
+    assert.equal(menu.selected, null);
+    assert.equal(menu.staleSelection, true);
+    assert.deepEqual(await call('delegate', { task: 'task', material: 'approved' }), { error: 'stale_selection' });
+  }
+  assert.equal(a.count(), 0);
+});
+
+test('never echo or forward plugin credentials hidden in labels, user fields or cross-provider replies', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const secret = keys.ORCHESTER_B_KEY;
+  const { call, home, result } = await client(t, { a: { ...a.config, role: secret } }, keys);
+  assert.deepEqual(await call('model_picker'), { error: 'invalid_config' });
+  assert.deepEqual(await call('list_collaborators'), { error: 'invalid_config' });
+  writeFileSync(join(home, 'providers.json'), JSON.stringify({ collaborators: { a: a.config } }));
+  await call('list_collaborators');
+  for (const field of ['task', 'material', 'inputVersion']) {
+    assert.deepEqual(await call('delegate', { ...request, alias: 'a', [field]: 'text ' + secret }),
+      { error: 'invalid_arguments' });
+  }
+  assert.equal(a.count(), 0);
+  const job = await call('delegate', { ...request, alias: 'a' });
+  (await a.receive()).res.end(JSON.stringify({ choices: [{ message: { content: 'text ' + secret } }] }));
+  assert.equal((await result(job.jobId)).error, 'invalid_response');
+});
 
 test('Responses sends only approved input and reads message text and usage in order', async t => {
   const a = await endpoint(t, 'A', 'responses');

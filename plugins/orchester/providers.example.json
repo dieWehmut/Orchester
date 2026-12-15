@@ -4,17 +4,25 @@
       "role": "作者",
       "provider": "DeepSeek",
       "protocol": "openai",
-      "model": "deepseek-flash",
+      "model": "replace-with-your-model",
       "endpoint": "https://api.deepseek.com/chat/completions",
       "apiKeyEnv": "ORCHESTER_DEEPSEEK_KEY",
       "maxTokens": 2048,
       "timeoutMs": 60000
     },
+    "analyst": {
+      "role": "分析",
+      "provider": "OpenAI Responses",
+      "protocol": "responses",
+      "model": "replace-with-your-model",
+      "endpoint": "https://api.openai.com/v1/responses",
+      "apiKeyEnv": "ORCHESTER_OPENAI_KEY"
+    },
     "reviewer": {
       "role": "审稿",
       "provider": "Anthropic",
       "protocol": "anthropic",
-      "model": "claude-sonnet-5-5",
+      "model": "replace-with-your-model",
       "endpoint": "https://api.anthropic.com/v1/messages",
       "apiKeyEnv": "ORCHESTER_ANTHROPIC_KEY",
       "maxTokens": 2048,

@@ -1,6 +1,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { post, ProviderError } from './network.mjs';
 
+// Guard against accidentally including one of the plugin's own credentials
+// in a task, a label, a version tag, or another provider's returned text.
+export function containsKey(value) {
+  return Object.keys(process.env).some(name => {
+    if (!/^ORCHESTER_[A-Z0-9_]{1,64}_KEY$/.test(name)) return false;
+    const key = process.env[name];
+    return key && (value === key || (key.length >= 6 && value.includes(key)));
+  });
+}
+
 async function simulate(alias, material, signal) {
   await delay(100, undefined, { signal });
   const chars = Array.from(material.trim());
@@ -59,7 +69,7 @@ function parseReply(raw, protocol, key) {
     output = choice?.message?.content;
     truncated = choice?.finish_reason === 'length';
   }
-  if (typeof output !== 'string' || !output.trim() || output.includes(key)) {
+  if (typeof output !== 'string' || !output.trim() || output.includes(key) || containsKey(output)) {
     throw new ProviderError('invalid_response');
   }
   if (output.length > 16384) throw new ProviderError('output_too_large');

@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,8 +13,9 @@ MARKET = ".agents/plugins/marketplace.json"
 # Explicit paths keep credentials, test fixtures and user data out of both archives.
 PAYLOAD = (
     ".codex-plugin/plugin.json", ".mcp.json", "assets/orchester.svg",
-    "config.mjs", "delegation.mjs", "desktop.mjs", "network.mjs", "picker.mjs",
-    "providers.mjs", "server.mjs", "model-picker.html",
+    "catalog.mjs", "config.mjs", "delegation.mjs", "desktop.mjs", "network.mjs",
+    "picker.mjs", "preference.mjs", "providers.mjs", "server.mjs", "model-picker.html",
+    "providers.example.json", "README.md",
     "skills/delegate/SKILL.md", "skills/model-picker/SKILL.md",
 )
 
@@ -48,6 +50,16 @@ def build(directory):
     servers = json.loads(payload[".mcp.json"])["mcpServers"]
     if list(servers) != ["orchester"] or servers["orchester"].get("env"):
         raise ValueError("Only the local server and env references may be distributed")
+    example = json.loads(payload["providers.example.json"])
+    if set(example) != {"collaborators"}:
+        raise ValueError("Unexpected standalone configuration fields")
+    allowed = {"role", "provider", "model", "protocol", "endpoint", "apiKeyEnv", "maxTokens", "timeoutMs"}
+    for item in example["collaborators"].values():
+        if set(item) - allowed or item.get("apiKeyEnv") not in servers["orchester"]["env_vars"]:
+            raise ValueError("Example must use an allowlisted environment variable")
+        url = urlsplit(item["endpoint"])
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise ValueError("Example must use credential-free HTTPS endpoints")
     catalog = {PLUGIN + key: data for key, data in payload.items()}
     catalog[MARKET] = market
     checksums = archive(directory, f"Orchester-plugin-{version}.zip", payload)

@@ -7,10 +7,12 @@ import { test } from 'node:test';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const html = readFileSync(new URL('../model-picker.html', import.meta.url), 'utf8');
-const custom = { provider: 'orchester', model: 'custom-v1', label: '自定义模型', detail: '测试', available: true };
-const official = { provider: 'openai', model: 'gpt-test', label: 'GPT Test', detail: 'OpenAI', available: true };
+const custom = { source: 'desktop', alias: '作者', model: 'orchester-author-0123456789abcdef',
+  label: '自定义模型', detail: '示例服务 · 写作', destination: 'https://desktop.example', available: true };
+const local = { source: 'standalone', alias: 'review', model: 'b'.repeat(64),
+  label: 'Independent', detail: 'Example · Reviewer', destination: 'https://provider.example', available: true };
 
-test('sandboxed picker polls only for data and opens one chat per explicit click', { timeout: 20000 }, async t => {
+test('sandboxed picker only persists or clears an exact preference after a trusted click', { timeout: 30000 }, async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 520, height: 650 }, offline: true });
@@ -40,10 +42,11 @@ test('sandboxed picker polls only for data and opens one chat per explicit click
       }
     });
     frame.srcdoc = html;
-  }, { html, models: [official, custom, { ...custom, model: 'off', label: 'Offline', available: false }] });
+  }, { html, models: [local, custom, { ...custom, alias: 'offline', model: 'off', label: 'Offline', available: false }] });
 
   const view = page.frameLocator('iframe');
-  const open = view.getByRole('button', { name: '在 ChatGPT 中新建' });
+  const save = view.getByRole('button', { name: '设为默认协作者' });
+  const clear = view.getByRole('button', { name: '清除默认' });
   const refresh = view.getByRole('button', { name: '立即刷新' });
   const count = () => page.evaluate(() => calls.length);
   const call = async index => {
@@ -67,15 +70,16 @@ test('sandboxed picker polls only for data and opens one chat per explicit click
     }), visible);
   };
 
-  await view.getByRole('heading', { name: '选择模型' }).waitFor();
-  await view.getByText('自定义模型').waitFor();
-  assert.equal(await view.locator('title').textContent(), '选择模型 · Orchester');
-  assert.deepEqual(await view.locator('h2').allTextContents(), ['Orchester 自定义', '官方 GPT']);
-  assert.equal(await open.isDisabled(), true);
+  await view.getByRole('heading', { name: '选择协作者' }).waitFor();
+  await view.getByText(/自定义模型/).waitFor();
+  assert.equal(await view.locator('title').textContent(), '选择协作者 · Orchester');
+  assert.deepEqual(await view.locator('h2').allTextContents(), ['Orchester 桌面授权', '独立配置']);
+  assert.ok(await save.isDisabled());
+  assert.ok(await clear.isDisabled());
   assert.ok(await view.getByRole('radio', { name: /Offline/ }).isDisabled());
-  await view.getByText('自定义模型').click();
-  assert.ok(await open.isEnabled());
-  await open.evaluate(button => button.click()); // Untrusted synthetic click.
+  await view.getByRole('radio', { name: /自定义模型/ }).press('Space');
+  assert.ok(await save.isEnabled());
+  await save.evaluate(button => button.click()); // Ignore synthetic clicks.
   await advance(2999);
   assert.equal(await count(), 0);
   await advance(1);
@@ -84,13 +88,17 @@ test('sandboxed picker polls only for data and opens one chat per explicit click
   await advance(3000);
   assert.equal(await count(), 1, 'polls must not overlap');
 
-  const many = Array.from({ length: 80 }, (_, i) => ({ ...custom, model: 'id-' + i, label: '模型 ' + i }));
-  await reply({ content: [{ type: 'text', text: JSON.stringify({ models: [...many, official] }) }] });
-  await view.getByText(/所选模型已失效/).waitFor();
-  assert.ok(await open.isDisabled());
+  const many = Array.from({ length: 40 }, (_, i) => ({ ...local, alias: 'item' + i, model: 'id-' + i, label: '模型 ' + i }));
+  await reply({ content: [{ type: 'text', text: JSON.stringify({ models: [...many, local] }) }] });
+  await view.getByText(/所选协作者已失效/).waitFor();
+  assert.ok(await save.isDisabled());
   await page.setViewportSize({ width: 340, height: 650 });
   await page.evaluate(() => send({ method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } }));
-  await view.getByText('GPT Test').click();
+  const search = view.getByRole('searchbox');
+  await search.fill('Independent');
+  assert.equal(await view.getByRole('radio').count(), 1);
+  await search.fill('');
+  await view.getByRole('radio', { name: /Independent/ }).click();
   assert.equal(await view.locator('html').evaluate(el => el.style.colorScheme), 'dark');
   const menu = view.getByRole('radiogroup');
   const scroll = await menu.evaluate(el => el.scrollTop);
@@ -98,48 +106,55 @@ test('sandboxed picker polls only for data and opens one chat per explicit click
   assert.ok(await menu.evaluate(el => el.scrollWidth === el.clientWidth));
   await refresh.click();
   assert.deepEqual(await call(1), poll);
-  await reply({ structuredContent: { models: [...many, official] } });
+  await reply({ structuredContent: { models: [...many, local] } });
   await view.locator('#refresh:enabled').waitFor();
   assert.equal(await menu.evaluate(el => el.scrollTop), scroll);
-  await open.click();
-  assert.deepEqual(await call(2), { name: 'open_model_chat', arguments: { provider: 'openai', model: 'gpt-test' } });
-  assert.ok(await open.isDisabled());
+  await save.click();
+  assert.deepEqual(await call(2), { name: 'set_collaborator', arguments: { model: local.model } });
+  assert.ok(await save.isDisabled());
   await advance(6000);
   assert.equal(await count(), 3);
-  await reply({ isError: true, structuredContent: { error: 'codex_unavailable' } });
-  await view.getByText(/无法打开 ChatGPT/).waitFor();
-  assert.ok(await open.isDisabled());
+  await reply({ isError: true, structuredContent: { error: 'access_denied' } });
+  await view.getByText(/访问被拒绝/).waitFor();
+  assert.ok(await save.isDisabled());
 
   await advance(3000);
   assert.deepEqual(await call(3), poll);
   await reply({ structuredContent: { models: [custom] } });
-  await view.getByText('自定义模型').click();
-  await open.click();
-  assert.deepEqual(await call(4), { name: 'open_model_chat', arguments: { provider: 'orchester', model: 'custom-v1' } });
-  await reply({ structuredContent: { opened: true, threadId: 'test' } });
-  await view.getByText('已在 ChatGPT 中新建聊天。').waitFor();
-  assert.ok(await open.isDisabled());
+  await view.getByRole('radio', { name: /自定义模型/ }).click();
+  await save.click();
+  assert.deepEqual(await call(4), { name: 'set_collaborator', arguments: { model: custom.model } });
+  const selected = { source: custom.source, model_id: custom.model, alias: custom.alias };
+  await reply({ structuredContent: { selected: true, ...selected } });
+  await view.getByText(/已保存/).waitFor();
+  assert.ok(await save.isDisabled());
+  assert.ok(await clear.isEnabled());
 
   await setVisible(false);
   await advance(9000);
   assert.equal(await count(), 5);
   await setVisible(true);
   assert.deepEqual(await call(5), poll);
-  await reply({ structuredContent: { models: [custom] } });
+  await reply({ structuredContent: { models: [custom], selected } });
   await view.locator('#refresh:enabled').waitFor();
-  await view.getByText('自定义模型').click();
-  await open.click();
-  assert.equal((await call(6)).name, 'open_model_chat');
+  await clear.click();
+  assert.deepEqual(await call(6), { name: 'clear_collaborator', arguments: {} });
+  await reply({ structuredContent: { cleared: true } });
+  await view.getByText('已清除默认协作者。').waitFor();
+  assert.ok(await clear.isDisabled());
+  await view.getByRole('radio', { name: /自定义模型/ }).click();
+  await save.click();
+  assert.equal((await call(7)).name, 'set_collaborator');
   await page.evaluate(() => send({ id: calls.at(-1).id, error: { code: -32000, message: 'private approval details' } }));
-  await view.getByText(/未确认新建结果/).waitFor();
-  assert.doesNotMatch(await view.locator('body').textContent(), /private/);
-  assert.ok(await open.isDisabled());
+  await view.getByText(/未确认保存结果/).waitFor();
+  assert.doesNotMatch(await view.locator('body').textContent(), /private|新建聊天/);
+  assert.ok(await save.isDisabled());
   await advance(3000);
-  assert.deepEqual(await call(7), poll);
+  assert.deepEqual(await call(8), poll);
   await page.evaluate(() => send({ id: 'end', method: 'ui/resource-teardown' }));
   await page.waitForFunction(() => messages.some(m => m.id === 'end' && m.result));
   await advance(9000);
-  assert.equal(await count(), 8);
+  assert.equal(await count(), 9);
   const methods = await page.evaluate(() => Array.from(new Set(messages.map(m => m.method).filter(Boolean))));
   assert.deepEqual(methods, ['ui/initialize', 'ui/notifications/initialized', 'ui/notifications/size-changed', 'tools/call']);
   assert.deepEqual(issues, []);
