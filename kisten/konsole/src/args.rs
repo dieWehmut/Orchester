@@ -78,6 +78,23 @@ pub enum Command {
     #[command(visible_alias = "e")]
     Exec(ExecArgs),
 
+    /// Review a Git patch with the native agent in read-only mode.
+    Review(ReviewArgs),
+
+    /// Generate a shell completion script.
+    Completion {
+        /// Shell to generate completions for.
+        #[arg(value_enum, default_value = "bash")]
+        shell: clap_complete::Shell,
+    },
+
+    /// Check releases and offer to update the installed CLI.
+    Update {
+        /// Only show the available release.
+        #[arg(long)]
+        check: bool,
+    },
+
     /// Resume a conversation by id or title, show the picker, or use --last.
     Resume(ResumeArgs),
 
@@ -157,6 +174,33 @@ pub enum Color {
 pub enum ExecCommand {
     /// Continue a conversation by id, title or --last.
     Resume(ResumeArgs),
+    /// Review a Git patch in read-only mode.
+    Review(ReviewArgs),
+}
+
+#[derive(Debug, Args)]
+#[group(multiple = false)]
+pub struct ReviewTarget {
+    /// Review staged and unstaged changes, listing untracked paths (default).
+    #[arg(long)]
+    pub uncommitted: bool,
+    /// Review changes from the merge base with this branch.
+    #[arg(long, value_name = "BRANCH")]
+    pub base: Option<String>,
+    /// Review the patch from one commit.
+    #[arg(long, value_name = "SHA")]
+    pub commit: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReviewArgs {
+    #[command(flatten)]
+    pub target: ReviewTarget,
+    /// Optional title for the review.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Additional review instructions. '-' reads them from stdin.
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Args)]

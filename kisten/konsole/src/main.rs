@@ -31,7 +31,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use orchester_anwendung::OrchesterPaths;
 use orchester_laufzeit::harness::service::{
@@ -95,6 +95,11 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
     let settings = exec::Settings::parse(model, profile, config)?;
     let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
 
+    if let Some(Command::Completion { shell }) = &command {
+        clap_complete::generate(*shell, &mut Cli::command(), "orchester", &mut io::stdout());
+        return Ok(ExitCode::SUCCESS);
+    }
+
     if orchester_laufzeit::harness::orchester_home().is_none()
         && !matches!(&command, Some(Command::List | Command::Doctor(_)))
     {
@@ -114,6 +119,31 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
     }
 
     let prompt = match command {
+        Some(Command::Completion { .. }) => unreachable!("handled before loading the workspace"),
+        Some(Command::Update { check }) => {
+            let result = update::check().await;
+            if check || !tty {
+                render_release_check(&mut io::stdout(), &result)?;
+            } else {
+                offer_update_on_terminal(
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                    &result,
+                )?;
+            }
+            return Ok(if result.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
+        Some(Command::Review(review)) => {
+            let args = args::ExecArgs {
+                command: Some(args::ExecCommand::Review(review)),
+                ..Default::default()
+            };
+            return exec::run(registry, args, settings, agent, json, resume).await;
+        }
         Some(Command::Exec(args)) => {
             return exec::run(registry, args, settings, agent, json, resume).await;
         }

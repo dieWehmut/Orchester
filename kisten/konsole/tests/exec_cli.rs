@@ -259,3 +259,78 @@ fn validation_fails_without_a_request_or_output_file() {
     }
     assert!(fixture.finish().is_empty());
 }
+
+#[test]
+fn completion_uses_the_live_command_tree_without_a_home() {
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        let result = orchester()
+            .args(["completion", shell])
+            .env_remove("HOME")
+            .env_remove("ORCHESTER_HOME")
+            .env_remove("USERPROFILE")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}: {}", shell, stderr(&result));
+        let script = stdout(&result);
+        assert!(
+            script.contains("orchester") && script.contains("exec") && script.contains("resume")
+        );
+        assert!(script.contains("output-last-message"));
+    }
+}
+
+#[test]
+fn review_reaches_the_provider_with_the_selected_patch_and_no_tree_mutation() {
+    let fixture = Fixture::new(&["No findings.", "No regressions.", "Reviewed."]);
+    let project = fixture.root.join("project");
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&project)
+            .args([
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=.git/no-hooks",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", stderr(&result));
+        stdout(&result)
+    };
+    git(&["init", "--quiet"]);
+    std::fs::write(project.join("source.txt"), "first\n").unwrap();
+    git(&["add", "source.txt"]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    std::fs::write(project.join("source.txt"), "committed change\n").unwrap();
+    git(&["commit", "--quiet", "-a", "-m", "second"]);
+    std::fs::write(project.join("source.txt"), "uncommitted change\n").unwrap();
+    let before = git(&["status", "--short"]);
+    for command in [
+        vec!["review", "--uncommitted", "focus on validation"],
+        vec!["exec", "review", "--commit", "HEAD", "--ephemeral"],
+        vec!["review", "--base", "HEAD~1"],
+    ] {
+        let result = fixture
+            .command()
+            .args(["-C", "project", "--json"])
+            .args(command)
+            .output()
+            .unwrap();
+        let events = lines(&result);
+        assert_eq!(events.last().unwrap()["type"], "turn.completed");
+    }
+    assert_eq!(before, git(&["status", "--short"]));
+    let requests = fixture.finish();
+    assert!(
+        requests[0].contains("+uncommitted change") && requests[0].contains("focus on validation")
+    );
+    for request in &requests[1..] {
+        assert!(request.contains("+committed change"));
+        assert!(!request.contains("uncommitted change"));
+    }
+}
