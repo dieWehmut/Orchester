@@ -347,6 +347,10 @@ class Backend:
         code, expires = self.pair_data()
         valid_until = min(expires if expires is not None else float('inf'), time.time() + 300)
         if valid_until <= time.time():
+            # Rotating these apps' expired codes preserves existing devices.
+            # Entwurf needs a restart, so keep its explicit confirmation.
+            if not rotate and self.app in ('Orchester', 'Selbstlauf'):
+                return self.panel(True)
             return json.dumps({'expired': True})
         return json.dumps({'code': code, 'expiresAt': int(valid_until * 1000)})
 
@@ -363,12 +367,18 @@ class Backend:
         if ACTION == 'stop':
             self.stop()
             return 'stopped'
+        if ACTION in ('panel', 'renew'):
+            # An explicit local show/renew click can repair a stopped WSL
+            # backend. start() checks PID identity, ownership and the exact
+            # socket under the process lock. Passive probes never start it.
+            cold = not self.ready()
+            if cold:
+                self.start()
+            return self.panel(ACTION == 'renew' and not cold)
         if ACTION == 'start':
             self.start()
         elif not self.ready():
             raise HostError('not ready' if owned(self.record) else 'stopped')
-        if ACTION in ('panel', 'renew'):
-            return self.panel(ACTION == 'renew')
         if ACTION == 'codes':
             return self.codes()
         if ACTION == 'refresh':

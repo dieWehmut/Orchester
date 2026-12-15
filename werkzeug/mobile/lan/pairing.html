@@ -64,13 +64,20 @@ $('version').textContent=ctx.app+'　·　配对组件 '+labels[ctx.app];
 $('renew').hidden=token;
 if(token)$('label').textContent='访问令牌';
 for(const ip of ctx.ips)$('ips').add(new Option((ctx.wifi.includes(ip)?'Wi-Fi  ·  ':'')+ip+':'+ctx.port,ip));
-let round=0, open=false, until=0, busy=false;
+let round=0, open=false, until=0, busy=false, connected=ctx.online;
 const note=(text,err=false)=>{$('note').textContent=text;$('note').classList.toggle('err',err)};
 function showStatus(online){
   $('status').classList.toggle('off',!online);$('status').textContent=online?'服务在线':'服务离线';
-  if(!online)note('请先在电脑上运行 Open.cmd 启动手机服务。',true);
+  if(!online){
+    if(open)hide();
+    $('view').textContent='启动并显示二维码';
+    note('手机服务暂未运行。点「启动并显示二维码」可在这台电脑上恢复服务。');
+  }else if(!connected && !open){
+    $('view').textContent=token?'显示令牌与二维码':'显示配对码与二维码';
+    note('打开手机应用的「电脑配对」，扫码或手动输入。');
+  }
+  connected=online;
 }
-showStatus(ctx.online);
 async function request(action){
   const response=await fetch('/pairing/'+action,{method:'POST',cache:'no-store',credentials:'omit',redirect:'error',
     headers:{'X-Pairing-Session':ctx.token,'X-Pairing-Address':$('ips').value}});
@@ -93,10 +100,12 @@ function updateClock(){
 async function reveal(renew=false){
   if(busy)return;
   hide();const id=round;busy=true;$('view').disabled=$('renew').disabled=true;
-  note(renew?'正在生成新的配对码…':'正在获取电脑端配对信息…');
+  if(!$('ips').value){busy=false;$('view').disabled=$('renew').disabled=false;note('请先连接 Wi-Fi 或有线网络，再重新打开此页。',true);return}
+  note(renew?'正在生成新的配对码…':connected?'正在获取电脑端配对信息…':'正在启动此应用的手机服务，首次启动可能需要几秒钟…');
   try{
     const result=await request(renew?'renew':'show');
     if(id!==round || document.hidden)return;
+    showStatus(true);
     const {n,cells,code,expiresAt}=result;
     const canvas=$('qr');canvas.width=canvas.height=(n+8)*6;
     const g=canvas.getContext('2d');g.fillStyle='white';g.fillRect(0,0,canvas.width,canvas.height);
@@ -137,8 +146,9 @@ window.addEventListener('pagehide',hide);
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && open){hide();note('配对信息已隐藏。')}});
 setInterval(updateClock,1000);
 setInterval(async()=>{if(document.hidden||busy)return;try{
-  const r=await request('state');showStatus(r.online);if(open&&r.used){hide();note('配对成功。连接另一台手机前请换码。')}
+  const id=round,r=await request('state');if(busy||id!==round)return;if(r.online!==connected)showStatus(r.online);if(open&&r.used){hide();note('配对成功。连接另一台手机前请换码。')}
 }catch{hide();showStatus(false)}},5000);
 hide();
+showStatus(ctx.online);
 if(parent!==window)parent.postMessage({type:'orchester-pairing-ready'},'*');
 </script></html>

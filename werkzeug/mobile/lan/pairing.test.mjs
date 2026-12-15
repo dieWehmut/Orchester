@@ -2,7 +2,7 @@
 // Fixed clock and plain request stubs. No sockets, desktop services or live QR needed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {localPanel,buildPayload} from './pairing.mjs';
+import {localPanel,buildPayload,servePanel} from './pairing.mjs';
 
 const ports={Orchester:7337,Entwurf:48124,Sandkasten:18082,Selbstlauf:48921};
 const codes={Orchester:'0123456789ab',Entwurf:'012345',Sandkasten:'0123456789abcdef'.repeat(4),Selbstlauf:'012345'};
@@ -94,4 +94,41 @@ test('buildPayload defaults now to the wall clock',()=>{
   assert.equal(buildPayload('Orchester',IP,codes.Orchester,now+LIFE).expiresAt,now+LIFE);
   assert.throws(()=>buildPayload('Orchester',IP,codes.Orchester,now-1000));
   assert.throws(()=>buildPayload('Orchester',IP,codes.Orchester,now+700000));
+});
+
+async function panel(request, online=false) {
+  let status, body, starts=0;
+  const response={ writeHead(value){status=value}, end(json){body=JSON.parse(json)} };
+  await servePanel(request,response,'Orchester',[{address:IP,wifi:true}],online,async()=>{
+    starts++;
+    return {code:codes.Orchester,expiresAt:Date.now()+30000};
+  });
+  return {status,body,starts};
+}
+function desktop(url,headers={},socket={}){
+  return {...req('Orchester',socket,{'x-orchester-desktop':'pairing-v1','x-pairing-address':IP,...headers}),method:'POST',url};
+}
+
+test('the native settings panel lists addresses without issuing codes or starting offline services',async()=>{
+  const {status,body,starts}=await panel(desktop('/pairing/state'));
+  assert.equal(status,200);
+  assert.deepEqual(body,{online:false,used:false,app:'Orchester',port:7337,ips:[IP],wifi:[IP]});
+  assert.equal(starts,0);
+});
+test('only an intentional local reveal can recover a stopped backend',async()=>{
+  const {status,body,starts}=await panel(desktop('/pairing/show'));
+  assert.equal(status,200);
+  assert.equal(starts,1);
+  assert.equal(body.code,codes.Orchester);
+  assert.ok(body.cells.length>100);
+  for(const headers of [
+    {'x-orchester-desktop':'wrong'}, {origin:'null'}, {origin:'http://127.0.0.1:7337'},
+    {'sec-fetch-site':'none'}, {'sec-fetch-site':'cross-site'}, {'transfer-encoding':'chunked'},
+    {'content-length':'42'}, {'x-pairing-address':'10.1.2.3'},
+  ]){
+    const blocked=await panel(desktop('/pairing/show',headers));
+    assert.ok(blocked.status>=400);
+    assert.equal(blocked.starts,0);
+  }
+  assert.equal((await panel(desktop('/pairing/show',{}, {remoteAddress:IP}))).status,404);
 });
