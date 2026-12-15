@@ -34,6 +34,7 @@ unicode-segmentation = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 sha2 = { workspace = true }
+tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = [

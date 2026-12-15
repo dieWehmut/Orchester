@@ -1,16 +1,20 @@
 //! Command-line surface for Orchester.
-//!
-//! The v0.1 grammar is intentionally tiny: `run`, `list`, `doctor`, `sessions`,
-//! plus a default "run" mode. Multi-agent flags (`--agents`, `--parallel`, `--auto`)
-//! are declared but stubbed: they lock the UX now and print "not yet
-//! implemented" so scripts written against them fail loudly rather than
-//! silently doing the wrong thing.
+//! Bare prompts open the interactive composer on a terminal. Keep the legacy
+//! adapter grammar separate so scripts using `run --json` retain their wire format.
 
-use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
 
-/// Orchester — a conductor for heterogeneous coding agents.
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// Orchester CLI
 #[derive(Debug, Parser)]
-#[command(name = "orchester", version, about, long_about = None)]
+#[command(
+    name = "orchester",
+    version,
+    about,
+    long_about = "Orchester CLI\n\nStart an interactive session with an optional prompt. Use exec for scripts.",
+    override_usage = "orchester [OPTIONS] [PROMPT]\n       orchester [OPTIONS] <COMMAND> [ARGS]"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -23,31 +27,60 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub resume: Option<String>,
 
-    /// Override the model (vendor-specific string).
+    /// Model to use for this session.
     #[arg(long, short = 'm', global = true)]
     pub model: Option<String>,
 
-    /// Emit Orchester's own Event JSONL instead of rendered output.
+    /// Print events as JSONL (run retains the original Orchester event format).
     #[arg(long, global = true)]
     pub json: bool,
 
-    // --- reserved for later roadmap stages (parsed, not yet wired) ---
+    /// Use this directory as the working root.
+    #[arg(long, short = 'C', value_name = "DIR", global = true)]
+    pub cd: Option<PathBuf>,
+
+    /// Choose a named Orchester model profile for this invocation.
+    #[arg(long, short = 'p', global = true)]
+    pub profile: Option<String>,
+
+    /// Override model, model_provider or model_reasoning_effort for this session.
+    #[arg(long, short = 'c', value_name = "key=value", global = true)]
+    pub config: Vec<String>,
+
+    /// Keep the session on the main terminal screen to preserve scrollback.
+    #[arg(long, global = true)]
+    pub no_alt_screen: bool,
+
+    // Preserve compatibility with early callers but don't advertise stubs.
     /// [v0.5] Run several agents at once (comma-separated).
     #[arg(long, global = true)]
+    #[arg(hide = true)]
     pub agents: Option<String>,
     /// [v0.5] Run the selected agents in parallel.
     #[arg(long, global = true)]
+    #[arg(hide = true)]
     pub parallel: bool,
     /// [v1.0] Let the planner choose the agent automatically.
     #[arg(long, global = true)]
+    #[arg(hide = true)]
     pub auto: bool,
 
-    /// The prompt. Use `-` to read the prompt from stdin.
+    /// Optional initial prompt. Use `-` to read from stdin.
     pub prompt: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the agent command center.
+    Agents,
+
+    /// Run Orchester non-interactively.
+    #[command(visible_alias = "e")]
+    Exec(ExecArgs),
+
+    /// Resume a conversation by id or title, show the picker, or use --last.
+    Resume(ResumeArgs),
+
     /// Run one adapter with a prompt.
     Run(RunArgs),
 
@@ -74,6 +107,69 @@ pub enum Command {
 
     /// Serve computer projects and agents for paired phones and computers.
     Remote(RemoteArgs),
+}
+
+#[derive(Debug, Args, Default)]
+pub struct ExecArgs {
+    #[command(subcommand)]
+    pub command: Option<ExecCommand>,
+
+    /// Read instructions from stdin when omitted or '-'. Piped text after an
+    /// explicit prompt is appended in a <stdin> block.
+    pub prompt: Option<String>,
+
+    /// Save only the final assistant message to this file.
+    #[arg(long, short = 'o', global = true, value_name = "FILE")]
+    pub output_last_message: Option<PathBuf>,
+
+    /// Use temporary run state and leave no Orchester conversation to resume.
+    #[arg(long, global = true)]
+    pub ephemeral: bool,
+
+    /// Allow execution outside a Git repository.
+    #[arg(long, global = true)]
+    pub skip_git_repo_check: bool,
+
+    /// Use the native agent's read-only or workspace-write permission policy.
+    #[arg(long, short = 's', global = true, value_enum)]
+    pub sandbox: Option<Sandbox>,
+
+    /// Colorize progress on stderr.
+    #[arg(long, global = true, value_enum, default_value_t)]
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub enum Sandbox {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Default, PartialEq, Eq)]
+pub enum Color {
+    Always,
+    Never,
+    #[default]
+    Auto,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExecCommand {
+    /// Continue a conversation by id, title or --last.
+    Resume(ResumeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ResumeArgs {
+    /// Id or exact conversation title. With --last this positional is a prompt.
+    pub session_id: Option<String>,
+
+    /// Optional follow-up. Use '-' to read from stdin.
+    pub prompt: Option<String>,
+
+    /// Continue the most recent conversation in this directory.
+    #[arg(long)]
+    pub last: bool,
 }
 
 #[derive(Debug, Args)]

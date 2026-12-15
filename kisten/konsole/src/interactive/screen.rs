@@ -10,29 +10,27 @@ use crossterm::terminal::{
 
 use super::CaretPosition;
 
-pub(super) struct TerminalSession;
+pub(super) struct TerminalSession {
+    alternate: bool,
+}
 
 impl TerminalSession {
-    pub(super) fn enter() -> io::Result<Self> {
+    pub(super) fn enter(alternate: bool) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        if let Err(error) = execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            DisableLineWrap,
-            cursor::Hide
-        ) {
-            let _ = execute!(
-                io::stdout(),
-                cursor::Show,
-                DisableBracketedPaste,
-                EnableLineWrap,
-                LeaveAlternateScreen
-            );
-            let _ = terminal::disable_raw_mode();
-            return Err(error);
+        let session = Self { alternate };
+        let mut out = io::stdout().lock();
+        if alternate {
+            execute!(out, EnterAlternateScreen)?;
+        } else {
+            // Move the shell's contents into scrollback before positioning the
+            // first row. Erasing the viewport would discard that history.
+            let (_, height) = terminal::size()?;
+            for _ in 0..height {
+                out.write_all(b"\r\n")?;
+            }
         }
-        Ok(Self)
+        execute!(out, EnableBracketedPaste, DisableLineWrap, cursor::Hide)?;
+        Ok(session)
     }
 }
 
@@ -43,9 +41,14 @@ impl Drop for TerminalSession {
             cursor::SetCursorStyle::DefaultUserShape,
             cursor::Show,
             DisableBracketedPaste,
-            EnableLineWrap,
-            LeaveAlternateScreen
+            EnableLineWrap
         );
+        if self.alternate {
+            let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        } else if let Ok((_, rows)) = terminal::size() {
+            let _ = execute!(io::stdout(), cursor::MoveTo(0, rows.saturating_sub(1)));
+            let _ = io::stdout().write_all(b"\r\n");
+        }
         let _ = terminal::disable_raw_mode();
     }
 }

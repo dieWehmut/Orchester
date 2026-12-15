@@ -8,6 +8,8 @@
 mod args;
 mod command_center;
 mod command_center_data;
+mod conversation;
+mod exec;
 mod interactive;
 mod model_manager;
 mod plugin;
@@ -79,17 +81,17 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
         parallel,
         auto,
         prompt,
+        cd,
+        config,
+        profile,
+        no_alt_screen,
     } = cli;
 
-    let no_arg_launch = command.is_none()
-        && agent.is_none()
-        && resume.is_none()
-        && model.is_none()
-        && !json
-        && agents.is_none()
-        && !parallel
-        && !auto
-        && prompt.is_none();
+    if let Some(path) = cd {
+        std::env::set_current_dir(path)?;
+    }
+    let settings = exec::Settings::parse(model, profile, config)?;
+    let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
 
     if orchester_laufzeit::harness::orchester_home().is_none()
         && !matches!(&command, Some(Command::List | Command::Doctor(_)))
@@ -103,11 +105,56 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
         discover_registry()?
     };
 
-    if no_arg_launch {
-        return run_interactive(registry).await;
+    if agents.is_some() || parallel || auto {
+        return Err(CliError::Usage(
+            "multi-agent / --auto modes are not yet implemented",
+        ));
     }
 
     let prompt = match command {
+        Some(Command::Exec(args)) => {
+            return exec::run(registry, args, settings, agent, json, resume).await;
+        }
+        Some(Command::Resume(args)) => {
+            if resume.is_some() {
+                return Err(CliError::Usage("pass a session id after resume"));
+            }
+            if !tty || json || agent.is_some() {
+                let args = args::ExecArgs {
+                    command: Some(args::ExecCommand::Resume(args)),
+                    skip_git_repo_check: true,
+                    ..Default::default()
+                };
+                return exec::run(registry, args, settings, agent, json, None).await;
+            }
+            let (conversation, prompt) = conversation::select(args)?;
+            let picker = conversation.is_none();
+            let startup = Startup {
+                conversation,
+                prompt,
+                no_alt_screen,
+                picker,
+                ..Default::default()
+            };
+            return run_terminal_interactive(registry, settings, startup).await;
+        }
+        Some(Command::Agents) => {
+            if !tty {
+                return Err(CliError::Usage(
+                    "the agent command center needs a terminal, use orchester list for scripts",
+                ));
+            }
+            return run_terminal_interactive(
+                registry,
+                settings,
+                Startup {
+                    agents: true,
+                    no_alt_screen,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
         Some(Command::List) => {
             let mut out = io::stdout().lock();
             let caps = registry.list();
@@ -174,16 +221,34 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
             remote::serve(args, json).await?;
             return Ok(ExitCode::SUCCESS);
         }
+        None if agent.is_none() => {
+            if tty && !json && prompt.as_deref() != Some("-") {
+                let startup = Startup {
+                    prompt,
+                    conversation: resume,
+                    no_alt_screen,
+                    ..Default::default()
+                };
+                return run_terminal_interactive(registry, settings, startup).await;
+            }
+            if prompt.is_none() && !json && resume.is_none() {
+                let mut host = self_agent_host()?;
+                settings.configure_host(&mut host)?;
+                return run_line_interactive_with_host(registry, host, true).await;
+            }
+            let args = args::ExecArgs {
+                prompt,
+                skip_git_repo_check: true,
+                ..Default::default()
+            };
+            return exec::run(registry, args, settings, None, json, resume).await;
+        }
         None => prompt,
     };
 
-    // Reserved multi-agent flags: declared to lock the UX, not yet implemented.
-    if agents.is_some() || parallel || auto {
-        eprintln!("orchester: multi-agent / --auto modes are not yet implemented (roadmap v0.5+)");
-        return Ok(ExitCode::FAILURE);
-    }
-
     // Default mode: run one agent.
+    settings.check_adapter()?;
+    let model = settings.model;
     let agent = agent.ok_or(CliError::MissingAgent)?;
     let prompt = read_prompt(prompt)?;
 
@@ -211,11 +276,13 @@ async fn run(cli: Cli) -> Result<ExitCode, CliError> {
     })
 }
 
-async fn run_interactive(registry: Registry) -> Result<ExitCode, CliError> {
-    if io::stdin().is_terminal() && io::stdout().is_terminal() {
-        return run_terminal_interactive(registry).await;
-    }
-    run_line_interactive(registry).await
+#[derive(Default)]
+struct Startup {
+    prompt: Option<String>,
+    conversation: Option<String>,
+    no_alt_screen: bool,
+    picker: bool,
+    agents: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +299,7 @@ enum QueuedChatAction {
 
 #[derive(Debug, Clone)]
 enum OverlayAction {
+    Conversation(String),
     ApprovePending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
     DenyPending(orchester_laufzeit::harness::service::SelfAgentPendingApproval),
     Close,
@@ -353,6 +421,33 @@ impl TerminalOverlay {
             }
         }
         overlay
+    }
+
+    fn conversations(host: &SelfAgentHost) -> Result<Self, CliError> {
+        let catalog = host.resume_catalog()?;
+        let mut overlay = Self::resume(&catalog);
+        let conversations = conversation::recent(100)?;
+        if conversations.is_empty() {
+            return Ok(overlay);
+        }
+        if catalog.entries.is_empty() {
+            overlay.actions.clear();
+            overlay.view.items.clear();
+        }
+        for conversation in conversations.into_iter().rev() {
+            overlay
+                .view
+                .items
+                .insert(0, OverlayItem::new(conversation.title, &conversation.id));
+            overlay
+                .actions
+                .insert(0, OverlayAction::Conversation(conversation.id));
+        }
+        overlay.view.title = "Resume a conversation".into();
+        overlay.view.description =
+            "Recent conversations and unfinished runs in this workspace".into();
+        overlay.view.footer = "↑/↓ select  ·  Enter resume  ·  Esc close".into();
+        Ok(overlay)
     }
 
     fn model_options(catalog: &SelfAgentModelCatalog) -> Self {
@@ -783,6 +878,7 @@ fn load_model_effort_overlay(
 
 #[derive(Default)]
 struct TerminalChatState {
+    conversation: Option<String>,
     input: interactive::Composer,
     command_selected: usize,
     show_help: bool,
@@ -796,6 +892,14 @@ struct TerminalChatState {
 }
 
 impl TerminalChatState {
+    fn open(&mut self, id: String) -> Result<(), CliError> {
+        self.transcript = conversation::transcript(&id)?;
+        self.conversation = Some(id);
+        self.scroll_offset = 0;
+        self.overlay = None;
+        Ok(())
+    }
+
     fn view<'a>(&'a self, choices: &'a [AgentChoice], model_status: &'a str) -> ChatHomeView<'a> {
         ChatHomeView::new(
             self.input.text(),
@@ -880,6 +984,7 @@ impl TerminalChatState {
 
     fn queue_resume(&mut self, handle: String) {
         self.overlay = None;
+        self.conversation = None;
         self.append_transcript(TranscriptEntry::status("Resuming selected run..."));
         self.pending
             .push_back(QueuedChatAction::Turn(ModelTurnRequest::Resume(handle)));
@@ -888,6 +993,7 @@ impl TerminalChatState {
 
 enum ModelTurnResult {
     Completed(Box<Result<SelfAgentRunOutcome, SelfAgentHostError>>),
+    Interrupted,
     Quit,
 }
 
@@ -1026,6 +1132,25 @@ async fn await_model_turn(
         Ok(redactor) => redactor,
         Err(result) => return Ok(result),
     };
+    let history = if let ModelTurnRequest::Prompt(prompt) = &turn {
+        let next = match conversation::Turn::begin(
+            state.conversation.as_deref(),
+            prompt,
+            Some(model_status),
+            self_agent.streaming_redactor()?,
+        ) {
+            Ok(next) => next,
+            Err(error) => {
+                state
+                    .replace_transcript(assistant_index, TranscriptEntry::error(error.to_string()));
+                return Ok(ModelTurnResult::Interrupted);
+            }
+        };
+        state.conversation = Some(next.conversation);
+        (next.records, Some(next.runtime_id))
+    } else {
+        (Vec::new(), None)
+    };
     let sink: Arc<dyn ModelEventSink> = Arc::new(TtyEventSink {
         sender,
         redactor: Mutex::new(redactor),
@@ -1040,7 +1165,14 @@ async fn await_model_turn(
                 .ok_or(self_agent::SelfAgentHostError::Initialization),
             ModelTurnRequest::Prompt(prompt) => {
                 self_agent
-                    .submit_with_events(prompt, cancel.clone(), Some(sink))
+                    .submit_conversation_narrated(
+                        prompt,
+                        history.0,
+                        history.1,
+                        cancel.clone(),
+                        Some(sink),
+                        None,
+                    )
                     .await
             }
             ModelTurnRequest::Resume(handle) => {
@@ -1107,9 +1239,15 @@ fn model_status_label(self_agent: &SelfAgentHost) -> String {
         .unwrap_or_else(|_| "model unavailable".into())
 }
 
-async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, CliError> {
+async fn run_terminal_interactive(
+    mut registry: Registry,
+    settings: exec::Settings,
+    startup: Startup,
+) -> Result<ExitCode, CliError> {
     let mut self_agent = self_agent_host()?;
-    let mut chat = interactive::ChatSession::enter()?;
+    settings.configure_host(&mut self_agent)?;
+    let alternate = !startup.no_alt_screen;
+    let mut chat = interactive::ChatSession::enter(alternate)?;
     let mut state = TerminalChatState {
         active_theme: theme::load_user_theme(),
         ..TerminalChatState::default()
@@ -1125,6 +1263,20 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
     let mut model_status = model_status_label(&self_agent);
     let mut agents_stale = false;
     let mut model_stale = false;
+
+    if let Some(id) = startup.conversation {
+        state.open(id)?;
+    }
+    if startup.picker {
+        state.overlay = Some(TerminalOverlay::conversations(&self_agent)?);
+    }
+    if startup.agents {
+        state.queue_action(interactive::HomeAction::AgentCenter);
+    }
+    if let Some(prompt) = startup.prompt {
+        state.input.insert(&prompt);
+        state.queue_action(interactive::HomeAction::Submit(prompt));
+    }
 
     loop {
         if std::mem::take(&mut agents_stale) {
@@ -1212,6 +1364,11 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                             }
                         }
                         OverlayAction::Resume(handle) => state.queue_resume(handle),
+                        OverlayAction::Conversation(id) => {
+                            if let Err(error) = state.open(id) {
+                                state.overlay = Some(TerminalOverlay::error("Resume", &error));
+                            }
+                        }
                         OverlayAction::ModelOptionsModels
                         | OverlayAction::ModelOptionsEffort
                         | OverlayAction::ModelOptionsProviders => {
@@ -1391,7 +1548,7 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                                 )?;
                                 Ok(format!("Saved {model} for {provider}"))
                             })();
-                            chat = interactive::ChatSession::enter()?;
+                            chat = interactive::ChatSession::enter(alternate)?;
                             state.overlay = Some(match result {
                                 Ok(text) => TerminalOverlay::report("Model settings", &text),
                                 Err(e) => TerminalOverlay::error("Model settings", &e),
@@ -1406,7 +1563,7 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                                 WorkspaceCommand::Model(ModelCommand::EditProvider(provider)),
                                 &mut rendered,
                             );
-                            chat = interactive::ChatSession::enter()?;
+                            chat = interactive::ChatSession::enter(alternate)?;
                             state.overlay = Some(match result {
                                 Ok(()) => TerminalOverlay::report(
                                     "Provider settings",
@@ -1533,6 +1690,7 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                     .await?
                     {
                         ModelTurnResult::Quit => return Ok(ExitCode::SUCCESS),
+                        ModelTurnResult::Interrupted => {}
                         ModelTurnResult::Completed(result) => match *result {
                             Ok(outcome) => {
                                 match self_agent.pending_approval(&outcome) {
@@ -1597,10 +1755,11 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                                 });
                             }
                             WorkspaceCommand::Resume => {
-                                state.overlay = Some(match self_agent.resume_catalog() {
-                                    Ok(catalog) => TerminalOverlay::resume(&catalog),
-                                    Err(error) => TerminalOverlay::error(&label, &error),
-                                });
+                                state.overlay =
+                                    Some(match TerminalOverlay::conversations(&self_agent) {
+                                        Ok(overlay) => overlay,
+                                        Err(error) => TerminalOverlay::error(&label, &error),
+                                    });
                             }
                             WorkspaceCommand::Model(ModelCommand::Show) => {
                                 state.overlay = Some(match self_agent.model_catalog() {
@@ -1667,7 +1826,7 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                                     WorkspaceCommand::Model(ModelCommand::EditProvider(provider)),
                                     &mut rendered,
                                 );
-                                chat = interactive::ChatSession::enter()?;
+                                chat = interactive::ChatSession::enter(alternate)?;
                                 // A written entry can change the active model, and
                                 // a cancelled form cannot — but the flag only
                                 // costs one reload, and getting it wrong leaves a
@@ -1710,7 +1869,7 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                                     WorkspaceCommand::Credential(command),
                                     &mut rendered,
                                 );
-                                chat = interactive::ChatSession::enter()?;
+                                chat = interactive::ChatSession::enter(alternate)?;
                                 state.overlay = Some(match result {
                                     Ok(()) => TerminalOverlay::report(
                                         &label,
@@ -1731,20 +1890,20 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                     },
                     interactive::HomeAction::PickAgent => {
                         drop(chat);
-                        let selected = interactive::select_agent_tui(&choices, None)?;
-                        chat = interactive::ChatSession::enter()?;
+                        let selected = interactive::select_agent_tui(&choices, None, alternate)?;
+                        chat = interactive::ChatSession::enter(alternate)?;
                         if let Some(agent) = selected {
                             if agent.native_command.is_some() {
                                 drop(chat);
                                 let status = launch_native_agent(&agent)?;
-                                chat = interactive::ChatSession::enter()?;
+                                chat = interactive::ChatSession::enter(alternate)?;
                                 if status == NativeLaunchStatus::Cancelled {
                                     return Ok(ExitCode::from(130));
                                 }
                             } else {
                                 drop(chat);
                                 let result = run_adapter_prompt_shell(&registry, agent).await;
-                                chat = interactive::ChatSession::enter()?;
+                                chat = interactive::ChatSession::enter(alternate)?;
                                 match result {
                                     Ok(()) => {
                                         registry = discover_registry()?;
@@ -1767,14 +1926,14 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
                         if agent.native_command.is_some() {
                             drop(chat);
                             let status = launch_native_agent(agent)?;
-                            chat = interactive::ChatSession::enter()?;
+                            chat = interactive::ChatSession::enter(alternate)?;
                             if status == NativeLaunchStatus::Cancelled {
                                 return Ok(ExitCode::from(130));
                             }
                         } else {
                             drop(chat);
                             let result = run_adapter_prompt_shell(&registry, agent.clone()).await;
-                            chat = interactive::ChatSession::enter()?;
+                            chat = interactive::ChatSession::enter(alternate)?;
                             match result {
                                 Ok(()) => {
                                     registry = discover_registry()?;
@@ -1849,10 +2008,6 @@ async fn run_terminal_interactive(mut registry: Registry) -> Result<ExitCode, Cl
     }
 }
 
-async fn run_line_interactive(registry: Registry) -> Result<ExitCode, CliError> {
-    run_line_interactive_with_host(registry, self_agent_host()?, true).await
-}
-
 async fn run_line_interactive_with_host(
     mut registry: Registry,
     mut self_agent: SelfAgentHost,
@@ -1875,6 +2030,7 @@ async fn run_line_interactive_with_host(
 
     let mut received_input = false;
     let mut had_error = false;
+    let mut conversation = None;
     let mut initial_agent = loop {
         let Some(line) = interactive::read_startup_line(&mut input)? else {
             return Ok(if had_error {
@@ -1937,7 +2093,27 @@ async fn run_line_interactive_with_host(
                 interactive::render_line_continue_prompt(&mut out)?;
             }
             interactive::HomeAction::Submit(prompt) => {
-                match self_agent.submit(prompt, CancellationToken::new()).await {
+                let run = async {
+                    let turn = conversation::Turn::begin(
+                        conversation.as_deref(),
+                        &prompt,
+                        self_agent.model_label().ok().as_deref(),
+                        self_agent.streaming_redactor()?,
+                    )?;
+                    conversation = Some(turn.conversation);
+                    self_agent
+                        .submit_conversation_narrated(
+                            prompt,
+                            turn.records,
+                            Some(turn.runtime_id),
+                            CancellationToken::new(),
+                            None,
+                            None,
+                        )
+                        .await
+                        .map_err(CliError::from)
+                };
+                match run.await {
                     Ok(outcome) => {
                         let mut out = io::stdout().lock();
                         self_agent::render_outcome(&mut out, &outcome)?;
@@ -2216,7 +2392,7 @@ async fn drive_agent_run(
     model: Option<String>,
     json_mode: bool,
 ) -> Result<(Task, RunResult), CliError> {
-    let mut task = Task::new(prompt, PathBuf::from("."));
+    let mut task = Task::new(prompt, std::env::current_dir()?);
     if let Some(id) = resume {
         task = task.with_resume(id);
     }
@@ -2514,6 +2690,10 @@ fn read_prompt(arg: Option<String>) -> Result<String, CliError> {
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error("{0}")]
+    Usage(&'static str),
+    #[error(transparent)]
+    History(#[from] orchester_anwendung::SessionHistoryError),
     #[error("could not resolve Orchester home; set HOME or ORCHESTER_HOME")]
     MissingOrchesterHome,
     #[error("no agent given; pass --agent <name> (or run `orchester list`)")]

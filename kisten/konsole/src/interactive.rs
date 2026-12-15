@@ -253,9 +253,9 @@ pub(crate) struct ChatSession {
 }
 
 impl ChatSession {
-    pub(crate) fn enter() -> io::Result<Self> {
+    pub(crate) fn enter(alternate: bool) -> io::Result<Self> {
         Ok(Self {
-            _terminal: TerminalSession::enter()?,
+            _terminal: TerminalSession::enter(alternate)?,
             presenter: FramePresenter::default(),
             input_reader: input::InputReader::default(),
             physical_viewport: terminal::size().unwrap_or((100, 30)),
@@ -677,6 +677,7 @@ pub fn build_agent_choices(registry: &Registry) -> Vec<AgentChoice> {
 pub fn select_agent_tui(
     choices: &[AgentChoice],
     default_agent: Option<&str>,
+    alternate: bool,
 ) -> io::Result<Option<AgentChoice>> {
     let selectable = selectable_agents(choices);
     if selectable.is_empty() {
@@ -685,7 +686,7 @@ pub fn select_agent_tui(
         return Ok(None);
     }
 
-    let _session = TerminalSession::enter()?;
+    let _session = TerminalSession::enter(alternate)?;
     let mut out = io::stdout();
     let mut presenter = FramePresenter::default();
     let mut selected = default_index(&selectable, default_agent);
