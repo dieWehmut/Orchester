@@ -45,6 +45,7 @@ pub(crate) fn window_capability(origin: &Url) -> CapabilityBuilder {
         .window("conversation-*")
         .remote(format!("{}/*", origin.origin().ascii_serialization()))
         .permission("allow-open-conversation-window")
+        .permission("allow-phone-pairing")
         .permission("core:window:allow-close")
         .permission("core:window:allow-minimize")
         .permission("core:window:allow-toggle-maximize")
@@ -101,11 +102,12 @@ mod tests {
             Some(["http://127.0.0.1:49152/*".to_owned()].as_slice())
         );
         let rendered = serde_json::to_value(&capability).unwrap();
-        assert_eq!(rendered["permissions"].as_array().unwrap().len(), 8);
+        assert_eq!(rendered["permissions"].as_array().unwrap().len(), 9);
         for permission in rendered["permissions"].as_array().unwrap() {
             let permission = permission.as_str().unwrap();
             assert!(
                 permission == "allow-open-conversation-window"
+                    || permission == "allow-phone-pairing"
                     || permission.starts_with("core:window:")
                     || permission == "core:event:allow-listen"
                     || permission == "core:event:allow-unlisten"

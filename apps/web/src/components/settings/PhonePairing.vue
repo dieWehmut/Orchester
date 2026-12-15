@@ -1,15 +1,8 @@
 <script setup lang="ts">
-/**
- * The phone pairing section.
- *
- * The pairing service itself is implemented elsewhere; this component only
- * embeds it. The frame mounts with the section (the settings view renders it
- * behind a v-if on the active section), points at the fixed loopback URL, and
- * waits for the service to announce itself with a postMessage handshake. No
- * pairing codes pass through here and no connection state is invented: until
- * the frame reports readiness the surface only says it is waiting, and after
- * three quiet seconds it points the reader at the Windows launcher.
- */
+// Desktop uses the scoped Tauri command. On the web, only reveal the
+// loopback frame after validating a message from the frame itself.
+import { isTauri } from '@tauri-apps/api/core'
+import NativePhonePairing from './NativePhonePairing.vue'
 import { RotateCcw } from '@lucide/vue'
 import { AppButton, InlineAlert } from '@orchester/design'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
@@ -21,6 +14,7 @@ const PAIRING_ORIGIN = 'http://127.0.0.1:7337'
 const READY_TIMEOUT_MS = 3000
 
 const { t } = useI18n()
+const native = isTauri()
 
 const frame = ref<HTMLIFrameElement | null>(null)
 const frameKey = ref(0)
@@ -68,6 +62,7 @@ function reload(): void {
 }
 
 onMounted(() => {
+  if (native) return
   window.addEventListener('message', onMessage)
   armReadyTimer()
 })
@@ -80,26 +75,31 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="phone-pairing" data-phone-pairing>
-    <InlineAlert v-if="timedOut" tone="warning" data-pairing-timeout>
-      <p class="phone-pairing__timeout-copy">{{ t('settings.pairing.missing') }}</p>
-      <AppButton variant="secondary" size="sm" data-pairing-reload @click="reload">
-        <RotateCcw :size="14" aria-hidden="true" />
-        {{ t('settings.pairing.reload') }}
-      </AppButton>
-    </InlineAlert>
+    <NativePhonePairing v-if="native" />
+    <template v-else>
+      <InlineAlert v-if="timedOut" tone="warning" data-pairing-timeout>
+        <p class="phone-pairing__timeout-copy">{{ t('settings.pairing.missing') }}</p>
+        <AppButton variant="secondary" size="sm" data-pairing-reload @click="reload">
+          <RotateCcw :size="14" aria-hidden="true" />
+          {{ t('settings.pairing.reload') }}
+        </AppButton>
+        <a href="http://127.0.0.1:7337/pairing" rel="noopener noreferrer" target="_blank">{{ t('settings.pairing.browser') }}</a>
+      </InlineAlert>
 
-    <p v-if="!ready" class="phone-pairing__waiting" role="status" data-pairing-waiting>
-      {{ t('settings.pairing.waiting') }}
-    </p>
+      <p v-if="!ready && !timedOut" class="phone-pairing__waiting" role="status" data-pairing-waiting>
+        {{ t('settings.pairing.waiting') }}
+      </p>
 
-    <iframe
-      :key="frameKey"
-      ref="frame"
-      class="phone-pairing__frame"
-      data-pairing-frame
-      :src="PAIRING_URL"
-      :title="t('settings.pairing.frameTitle')"
-    />
+      <iframe
+        v-show="ready"
+        :key="frameKey"
+        ref="frame"
+        class="phone-pairing__frame"
+        data-pairing-frame
+        :src="PAIRING_URL"
+        :title="t('settings.pairing.frameTitle')"
+      />
+    </template>
   </div>
 </template>
 

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod conversation_window;
+mod phone_pairing;
 mod runtime;
 mod tray_lifecycle;
 
@@ -122,7 +123,8 @@ pub fn handle_run_event(app: &AppHandle, event: &tauri::RunEvent) {
 pub fn run() -> tauri::Result<()> {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            conversation_window::open_conversation_window
+            conversation_window::open_conversation_window,
+            phone_pairing::phone_pairing
         ])
         .setup(|app| {
             let paths = runtime::desktop_paths()?;

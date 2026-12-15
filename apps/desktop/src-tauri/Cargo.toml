@@ -1,7 +1,7 @@
 [package]
 name = "orchester-desktop"
 description = "Native desktop shell for Orchester"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dieWehmut/Orchester"
@@ -12,6 +12,8 @@ publish = false
 tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
+reqwest = { version = "0.12", default-features = false }
+serde_json = "1"
 tauri = { version = "2.11.1", features = ["tray-icon"] }
 orchester-anwendung = { path = "../../../kisten/anwendung" }
 orchester-laufzeit = { path = "../../../kisten/laufzeit" }
@@ -19,9 +21,6 @@ orchester-netz = { path = "../../../kisten/netz", features = ["static-files"] }
 
 [target.'cfg(windows)'.dependencies]
 orchester-native-chrome = { path = "../native-chrome" }
-
-[dev-dependencies]
-serde_json = "1"
 
 # Keep the desktop crate independent from the repository's Rust workspace.
 [workspace]

@@ -185,8 +185,10 @@ onBeforeUnmount(() => {
           </div>
           <div class="pair-device__row">
             <AppButton variant="primary" :disabled="pending || !address" data-reveal @click="reveal()">
-              <component :is="pending ? RefreshCw : ticket ? EyeOff : Eye" :class="{ spinning: pending }" :size="16" />
-              {{ t(pending ? 'settings.pairing.starting' : ticket ? 'settings.pairing.hide' : device.online ? 'settings.pairing.show' : 'settings.pairing.start') }}
+              <span class="pair-device__action">
+                <component :is="pending ? RefreshCw : ticket ? EyeOff : Eye" :class="{ spinning: pending }" :size="16" />
+                {{ t(pending ? 'settings.pairing.starting' : ticket ? 'settings.pairing.hide' : device.online ? 'settings.pairing.show' : 'settings.pairing.start') }}
+              </span>
             </AppButton>
             <AppButton v-if="canRenew" variant="secondary" :disabled="pending || !address" @click="reveal(true)">
               {{ t('settings.pairing.renew') }}
@@ -205,7 +207,7 @@ onBeforeUnmount(() => {
         <span v-else-if="ticket">{{ t('settings.pairing.expires', { remaining }) }}</span>
         <span v-else>{{ t('settings.pairing.help') }}</span>
         <AppButton variant="ghost" size="sm" @click="openBrowser">
-          <ExternalLink :size="14" /> {{ t('settings.pairing.browser') }}
+          <span class="pair-device__action"><ExternalLink :size="14" />{{ t('settings.pairing.browser') }}</span>
         </AppButton>
       </div>
     </template>
@@ -218,6 +220,8 @@ onBeforeUnmount(() => {
 .pair-device__fields { display: grid; gap: 12px; min-width: 0; }
 .pair-device__heading, .pair-device__row, .pair-device__footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .pair-device__heading, .pair-device__footer { justify-content: space-between; }
+.pair-device__action { display: inline-flex; align-items: center; vertical-align: middle; gap: 7px; }
+.pair-device__action svg { flex-shrink: 0; }
 .pair-device__label { margin-top: 4px; }
 .pair-device__art, .pair-device__label, .pair-device__state, .pair-device__footer { color: var(--color-text-secondary); font-size: var(--text-sm, 13px); }
 .pair-device__state { display: inline-flex; align-items: center; gap: 6px; }
