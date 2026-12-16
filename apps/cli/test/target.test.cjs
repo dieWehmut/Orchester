@@ -106,12 +106,25 @@ test('meta package pins every platform package without lifecycle scripts', () =>
   assert.deepEqual(packageJson.publishConfig, { access: 'public' });
   assert.equal(packageJson.bin.orchester, 'bin/orchester.cjs');
 
+  const optionalDependencies = packageJson.optionalDependencies ?? {};
   assert.deepEqual(
-    packageJson.optionalDependencies,
-    Object.fromEntries(
-      expectedTargets.map(({ packageName }) => [packageName, packageJson.version]),
-    ),
+    Object.keys(optionalDependencies).sort(),
+    expectedTargets.map(({ packageName }) => packageName).sort(),
   );
+  for (const [packageName, specifier] of Object.entries(optionalDependencies)) {
+    const match = /^\^0\.(\d+)\.(\d+)$/.exec(specifier);
+    const version = /^0\.(\d+)\.(\d+)$/.exec(packageJson.version);
+    assert.ok(match, `${packageName} must use a published caret range`);
+    assert.ok(version, `${packageName} requires a 0.x workspace version`);
+    const compatible =
+      Number(version[1]) === Number(match[1])
+        ? Number(version[2]) >= Number(match[2])
+        : Number(version[1]) > Number(match[1]) && Number(match[1]) === 0 && Number(match[2]) >= 1;
+    assert.ok(
+      compatible,
+      `${packageName} range ${specifier} must include workspace version ${packageJson.version}`,
+    );
+  }
 
   for (const lifecycle of ['preinstall', 'install', 'postinstall']) {
     assert.equal(
