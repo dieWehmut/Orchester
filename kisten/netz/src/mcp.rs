@@ -407,7 +407,7 @@ impl Session {
                     std::env::var_os(source).ok_or(ApiErrorCode::Unavailable)?,
                 );
             }
-            let mut child = command.spawn().map_err(|_| ApiErrorCode::Unavailable)?;
+            let child = command.spawn().map_err(|_| ApiErrorCode::Unavailable)?;
             if tree.attach(&child).is_err() {
                 let mut process = StdioProcess::new(tree, child);
                 process.close().await;
@@ -744,9 +744,25 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn assert_stdio_process_tree_is_terminated(close_session: bool) {
+    fn setsid_available() -> bool {
+        std::process::Command::new("sh")
+            .args(["-c", "command -v setsid >/dev/null 2>&1"])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(unix)]
+    async fn assert_stdio_process_tree_is_terminated(close_session: bool, escape_session: bool) {
+        if escape_session && !setsid_available() {
+            return;
+        }
         let workspace = tempfile::tempdir().expect("temporary workspace");
         let pid_file = workspace.path().join("pids");
+        let script = if escape_session {
+            "setsid sleep 30 & echo $$ $! > \"$1\"; wait"
+        } else {
+            "sleep 30 & echo $$ $! > \"$1\"; wait"
+        };
         let input = ServerInput {
             name: "Process tree fixture".into(),
             transport: "stdio".into(),
@@ -755,7 +771,7 @@ mod tests {
             command: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                "sleep 30 & echo $$ $! > \"$1\"; wait".into(),
+                script.into(),
                 "sh".into(),
                 pid_file.to_string_lossy().into_owned(),
             ],
@@ -796,12 +812,18 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn closing_a_stdio_session_terminates_its_process_tree() {
-        assert_stdio_process_tree_is_terminated(true).await;
+        assert_stdio_process_tree_is_terminated(true, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn dropping_a_stdio_session_terminates_its_process_tree() {
-        assert_stdio_process_tree_is_terminated(false).await;
+        assert_stdio_process_tree_is_terminated(false, false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn closing_a_stdio_session_terminates_a_setsid_grandchild() {
+        assert_stdio_process_tree_is_terminated(true, true).await;
     }
 }

@@ -18,14 +18,14 @@ use windows_sys::Win32::{
         },
         JobObjects::AssignProcessToJobObject,
         Threading::{
-            GetProcessIdOfThread, OpenThread, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW,
-            CREATE_SUSPENDED, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
+            GetProcessIdOfThread, OpenThread, ResumeThread, TerminateProcess, WaitForSingleObject,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_QUERY_LIMITED_INFORMATION,
+            THREAD_SUSPEND_RESUME,
         },
     },
 };
 
-fn initial_thread(child: &Child) -> io::Result<OwnedHandle> {
-    let process = child.as_raw_handle() as HANDLE;
+fn initial_thread(process: HANDLE, pid: u32) -> io::Result<OwnedHandle> {
     if unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -46,7 +46,7 @@ fn initial_thread(child: &Child) -> io::Result<OwnedHandle> {
     }
     let mut initial = None;
     loop {
-        if entry.th32OwnerProcessID == child.id() {
+        if entry.th32OwnerProcessID == pid {
             if initial.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -67,7 +67,7 @@ fn initial_thread(child: &Child) -> io::Result<OwnedHandle> {
             // The process is still alive on its original owned handle, so its
             // PID cannot be recycled. A recycled thread ID must match this
             // process through the opened handle before we can resume it.
-            if unsafe { GetProcessIdOfThread(thread.as_raw_handle() as HANDLE) } != child.id() {
+            if unsafe { GetProcessIdOfThread(thread.as_raw_handle() as HANDLE) } != pid {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "initial thread owner changed",
@@ -96,30 +96,38 @@ pub(super) fn spawn_in_job(command: &mut Command, job: &OwnedHandle) -> io::Resu
     finish_spawn(command.spawn()?, job)
 }
 
+/// Bind a suspended process to the job before it executes any user code, then
+/// resume its sole initial thread. On failure the caller still owns the
+/// untouched suspended process through its original handle and must terminate
+/// it.
+pub(super) fn attach_suspended(process: HANDLE, pid: u32, job: &OwnedHandle) -> io::Result<()> {
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let thread = initial_thread(process, pid)?;
+    let previous = unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) };
+    if previous == u32::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    if previous != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "initial suspend count changed",
+        ));
+    }
+    Ok(())
+}
+
+/// Terminate a not-yet-executed child through its original process handle.
+/// Never reopen the PID: only the handle given at spawn identifies this child.
+pub(super) fn terminate_process(process: HANDLE) {
+    unsafe {
+        TerminateProcess(process, 1);
+    }
+}
+
 fn finish_spawn(mut child: Child, job: &OwnedHandle) -> io::Result<Child> {
-    let setup = (|| {
-        if unsafe {
-            AssignProcessToJobObject(
-                job.as_raw_handle() as HANDLE,
-                child.as_raw_handle() as HANDLE,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let thread = initial_thread(&child)?;
-        let previous = unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) };
-        if previous == u32::MAX {
-            return Err(io::Error::last_os_error());
-        }
-        if previous != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "initial suspend count changed",
-            ));
-        }
-        Ok(())
-    })();
+    let setup = attach_suspended(child.as_raw_handle() as HANDLE, child.id(), job);
     if let Err(error) = setup {
         // Assignment may fail: this never-executed child is still ours through
         // the original std handle, so terminate it without reopening any PID.
