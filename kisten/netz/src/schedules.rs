@@ -156,6 +156,7 @@ fn launch(context: ServerContext, claim: Claim) -> schedule_store::Result<Schedu
         .map_err(|_| ApiErrorCode::Unavailable)?;
     let run = match creation {
         RunCreation::Created(run) | RunCreation::Reused(run) => run,
+        RunCreation::ReusedOutcome { .. } => return Err(ApiErrorCode::Unavailable),
     };
     let mut record = claim.execution;
     let run_id = run.id().0.clone();

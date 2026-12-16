@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex as StdMutex, Weak,
     },
     time::{Duration, Instant},
@@ -71,7 +71,16 @@ struct RegistryState {
 struct IdempotencyEntry {
     fingerprint: [u8; 32],
     run_id: RunId,
+    outcome: RunOutcome,
     created_at: Instant,
+}
+
+/// Compact outcome remembered by an idempotency tombstone after a run body has
+/// been evicted. It deliberately contains no journal or event data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunOutcome {
+    InFlight,
+    Finished(RunStateDto),
 }
 
 struct RunEntry {
@@ -84,6 +93,8 @@ struct RunEntry {
     cancellation: CancellationToken,
     evicted: AtomicBool,
     terminal_order: AtomicU64,
+    terminal_state: AtomicU8,
+    lease_count: AtomicUsize,
     terminal_clock: Arc<AtomicU64>,
 }
 
@@ -122,6 +133,8 @@ pub(crate) enum RunRegistryError {
     LockPoisoned,
     #[error("idempotency key was already used for a different request")]
     IdempotencyConflict,
+    #[error("idempotency key capacity is exhausted")]
+    IdempotencyCapacity,
     #[error("conversation history could not be written")]
     HistoryUnavailable,
 }
@@ -134,6 +147,35 @@ pub(crate) struct RunHandle {
 pub(crate) enum RunCreation {
     Created(RunHandle),
     Reused(RunHandle),
+    /// The run body was evicted, but its idempotency tombstone still remembers
+    /// the original submission and terminal outcome.
+    ReusedOutcome { run_id: RunId, outcome: RunOutcome },
+}
+
+/// Pins a run against terminal eviction while a replay or event stream is
+/// using it. Dropping the lease releases the pin and prunes eligible runs.
+pub(crate) struct RunLease {
+    run: RunHandle,
+}
+
+impl RunLease {
+    pub(crate) fn run(&self) -> &RunHandle {
+        &self.run
+    }
+}
+
+impl std::ops::Deref for RunLease {
+    type Target = RunHandle;
+
+    fn deref(&self) -> &Self::Target {
+        &self.run
+    }
+}
+
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        self.run.release_lease();
+    }
 }
 
 impl RunRegistry {
@@ -230,17 +272,24 @@ impl RunRegistry {
         let now = Instant::now();
         self.inner.prune(&mut state, now, None);
 
-        if let Some(entry) = idempotency_key.and_then(|key| state.idempotency.get(key)) {
-            if entry.fingerprint != fingerprint {
+        if let Some(tombstone) = idempotency_key.and_then(|key| state.idempotency.get(key)) {
+            if tombstone.fingerprint != fingerprint {
                 return Err(RunRegistryError::IdempotencyConflict);
             }
-            let run = state
-                .runs
-                .get(&entry.run_id)
-                .cloned()
-                .map(|entry| RunHandle { entry })
-                .ok_or(RunRegistryError::NotFound)?;
-            return Ok(RunCreation::Reused(run));
+            let run_id = tombstone.run_id.clone();
+            let outcome = tombstone.outcome;
+            if let Some(entry) = state.runs.get(&run_id).cloned() {
+                return Ok(RunCreation::Reused(RunHandle { entry }));
+            }
+            return Ok(RunCreation::ReusedOutcome { run_id, outcome });
+        }
+
+        if idempotency_key.is_some()
+            && state.idempotency.len() >= self.inner.limits.max_idempotency_keys
+        {
+            // Never forget an unexpired idempotency key just to make room for a
+            // new one: that would let a retry within the TTL start a second run.
+            return Err(RunRegistryError::IdempotencyCapacity);
         }
 
         let run = create_entry_locked(&self.inner, &mut state, Some(initial_kind))?;
@@ -254,6 +303,7 @@ impl RunRegistry {
                 IdempotencyEntry {
                     fingerprint,
                     run_id: run.id().clone(),
+                    outcome: run.entry.outcome(),
                     created_at: now,
                 },
             );
@@ -292,6 +342,27 @@ impl RunRegistry {
             .ok_or(RunRegistryError::NotFound)
     }
 
+    /// Look up a run and pin it for the duration of a replay or event stream.
+    /// Registration and pinning happen under the registry lock so eviction can
+    /// never remove the run between lookup and subscription.
+    pub(crate) fn lease(&self, run_id: &RunId) -> Result<RunLease, RunRegistryError> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| RunRegistryError::LockPoisoned)?;
+        self.inner.prune(&mut state, Instant::now(), None);
+        let entry = state
+            .runs
+            .get(run_id)
+            .cloned()
+            .ok_or(RunRegistryError::NotFound)?;
+        entry.lease_count.fetch_add(1, Ordering::AcqRel);
+        Ok(RunLease {
+            run: RunHandle { entry },
+        })
+    }
+
     pub(crate) fn all(&self) -> Result<Vec<RunHandle>, RunRegistryError> {
         let mut state = self
             .inner
@@ -317,7 +388,8 @@ impl RegistryInner {
 
     fn prune_idempotency(&self, state: &mut RegistryState, now: Instant, protect: Option<&str>) {
         // Keys of active runs never expire: forgetting one would let a retry
-        // start the same in-flight submission twice.
+        // start the same in-flight submission twice. Unexpired keys are never
+        // dropped by the capacity bound; tombstones live for the full TTL.
         let active_runs: HashSet<RunId> = state
             .runs
             .iter()
@@ -325,72 +397,67 @@ impl RegistryInner {
             .map(|(id, _)| id.clone())
             .collect();
         let ttl = self.limits.idempotency_ttl;
-        let expired: Vec<String> = state
-            .idempotency
-            .iter()
-            .filter(|(key, entry)| {
-                Some(key.as_str()) != protect
-                    && now.saturating_duration_since(entry.created_at) >= ttl
-                    && !active_runs.contains(&entry.run_id)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in expired {
-            state.idempotency.remove(&key);
-        }
-        let excess = state
-            .idempotency
-            .len()
-            .saturating_sub(self.limits.max_idempotency_keys);
-        if excess == 0 {
-            return;
-        }
-        let mut candidates: Vec<(Instant, String)> = state
-            .idempotency
-            .iter()
-            .filter(|(key, entry)| {
-                Some(key.as_str()) != protect && !active_runs.contains(&entry.run_id)
-            })
-            .map(|(key, entry)| (entry.created_at, key.clone()))
-            .collect();
-        candidates.sort_unstable_by_key(|(created_at, _)| *created_at);
-        for (_, key) in candidates.into_iter().take(excess) {
-            state.idempotency.remove(&key);
-        }
+        state.idempotency.retain(|key, entry| {
+            Some(key.as_str()) == protect
+                || now.saturating_duration_since(entry.created_at) < ttl
+                || active_runs.contains(&entry.run_id)
+        });
     }
 
     fn prune_terminal_runs(&self, state: &mut RegistryState) {
-        let keyed_runs: HashSet<RunId> = state
-            .idempotency
-            .values()
-            .map(|entry| entry.run_id.clone())
-            .collect();
-        let mut terminal: Vec<(bool, u64, RunId)> = state
+        let mut terminal: Vec<(u64, RunId)> = state
             .runs
             .iter()
             .filter_map(|(id, entry)| {
                 let order = entry.terminal_order();
-                (order != 0).then(|| (keyed_runs.contains(id), order, id.clone()))
+                (order != 0 && !entry.is_pinned()).then(|| (order, id.clone()))
             })
             .collect();
         if terminal.len() <= self.limits.max_terminal_runs {
             return;
         }
-        // Preserve idempotent submissions first: evict unkeyed terminal runs
-        // oldest first, then the oldest keyed runs (and their keys) only when
-        // the bound still requires it. Active runs are never candidates.
-        terminal.sort_unstable_by(|left, right| {
-            left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
-        });
+        // Pinned runs with active replay or stream leases are never candidates.
+        // Evict the oldest unpinned terminal bodies while keeping their compact
+        // idempotency tombstones (with the prior outcome) for the full TTL.
+        terminal.sort_unstable_by_key(|(order, _)| *order);
         let excess = terminal.len().saturating_sub(self.limits.max_terminal_runs);
-        for (_, _, id) in terminal.into_iter().take(excess) {
+        for (_, id) in terminal.into_iter().take(excess) {
             if let Some(entry) = state.runs.remove(&id) {
-                entry
-                    .evicted
-                    .store(true, Ordering::Release);
+                let outcome = entry.outcome();
+                entry.evicted.store(true, Ordering::Release);
+                for tombstone in state.idempotency.values_mut() {
+                    if tombstone.run_id == id {
+                        tombstone.outcome = outcome;
+                    }
+                }
             }
-            state.idempotency.retain(|_, entry| entry.run_id != id);
         }
+    }
+}
+
+fn state_code(state: RunStateDto) -> u8 {
+    match state {
+        RunStateDto::Created => 0,
+        RunStateDto::Running => 1,
+        RunStateDto::AwaitingApproval => 2,
+        RunStateDto::Validating => 3,
+        RunStateDto::Succeeded => 4,
+        RunStateDto::Failed => 5,
+        RunStateDto::Cancelled => 6,
+        RunStateDto::Paused => 7,
+    }
+}
+
+fn state_from_code(code: u8) -> RunStateDto {
+    match code {
+        1 => RunStateDto::Running,
+        2 => RunStateDto::AwaitingApproval,
+        3 => RunStateDto::Validating,
+        4 => RunStateDto::Succeeded,
+        5 => RunStateDto::Failed,
+        6 => RunStateDto::Cancelled,
+        7 => RunStateDto::Paused,
+        _ => RunStateDto::Created,
     }
 }
 
@@ -399,14 +466,29 @@ impl RunEntry {
         self.terminal_order() == 0
     }
 
+    fn is_pinned(&self) -> bool {
+        self.lease_count.load(Ordering::Acquire) > 0
+    }
+
     fn terminal_order(&self) -> u64 {
         self.terminal_order.load(Ordering::Acquire)
     }
 
-    fn mark_terminal(&self) {
+    fn outcome(&self) -> RunOutcome {
+        if self.terminal_order() == 0 {
+            RunOutcome::InFlight
+        } else {
+            RunOutcome::Finished(state_from_code(
+                self.terminal_state.load(Ordering::Acquire),
+            ))
+        }
+    }
+
+    fn mark_terminal(&self, state: RunStateDto) {
         if self.terminal_order() != 0 {
             return;
         }
+        self.terminal_state.store(state_code(state), Ordering::Release);
         let order = self
             .terminal_clock
             .fetch_add(1, Ordering::Relaxed)
@@ -439,6 +521,7 @@ fn create_entry_locked(
         } else {
             0
         };
+        let initial_terminal_state = mutable.state;
         let (frames, _) = broadcast::channel(inner.retention.max(32));
         let entry = Arc::new(RunEntry {
             registry: Arc::downgrade(inner),
@@ -450,6 +533,8 @@ fn create_entry_locked(
             cancellation: CancellationToken::new(),
             evicted: AtomicBool::new(false),
             terminal_order: AtomicU64::new(initial_terminal_order),
+            terminal_state: AtomicU8::new(state_code(initial_terminal_state)),
+            lease_count: AtomicUsize::new(0),
             terminal_clock: Arc::clone(&inner.terminal_clock),
         });
         state.runs.insert(id, Arc::clone(&entry));
@@ -463,11 +548,45 @@ impl RunHandle {
         &self.entry.id
     }
 
-    fn ensure_registered(&self) -> Result<(), RunRegistryError> {
+    pub(crate) fn ensure_registered(&self) -> Result<(), RunRegistryError> {
         if self.entry.evicted.load(Ordering::Acquire) {
             Err(RunRegistryError::NotFound)
         } else {
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Result<RunLease, RunRegistryError> {
+        let inner = self
+            .entry
+            .registry
+            .upgrade()
+            .ok_or(RunRegistryError::NotFound)?;
+        let state = inner
+            .state
+            .lock()
+            .map_err(|_| RunRegistryError::LockPoisoned)?;
+        match state.runs.get(&self.entry.id) {
+            Some(entry) if Arc::ptr_eq(entry, &self.entry) => {}
+            _ => return Err(RunRegistryError::NotFound),
+        }
+        self.entry.lease_count.fetch_add(1, Ordering::AcqRel);
+        drop(state);
+        Ok(RunLease { run: self.clone() })
+    }
+
+    fn release_lease(&self) {
+        let previous = self.entry.lease_count.fetch_sub(1, Ordering::AcqRel);
+        if previous != 1 {
+            return;
+        }
+        if let Some(inner) = self.entry.registry.upgrade() {
+            // Use try_lock: dropping a lease must never deadlock if the caller
+            // happens to hold the registry lock while releasing it.
+            if let Ok(mut state) = inner.state.try_lock() {
+                inner.prune(&mut state, Instant::now(), None);
+            }
         }
     }
 
@@ -503,9 +622,10 @@ impl RunHandle {
                 .map_err(|_| RunRegistryError::HistoryUnavailable)?;
         }
         let terminal = candidate.stopped;
+        let terminal_state = candidate.state;
         *state = candidate;
         if terminal {
-            self.entry.mark_terminal();
+            self.entry.mark_terminal(terminal_state);
         }
         let frame = RunStreamFrameDto::Event {
             event: event.clone(),
@@ -518,6 +638,12 @@ impl RunHandle {
         if terminal {
             if let Some(inner) = self.entry.registry.upgrade() {
                 if let Ok(mut registry_state) = inner.state.lock() {
+                    let outcome = RunOutcome::Finished(terminal_state);
+                    for tombstone in registry_state.idempotency.values_mut() {
+                        if &tombstone.run_id == self.id() {
+                            tombstone.outcome = outcome;
+                        }
+                    }
                     inner.prune(&mut registry_state, Instant::now(), None);
                 }
             }
@@ -847,6 +973,9 @@ mod tests {
                 let (run, owner) = match creation {
                     RunCreation::Created(run) => (run, true),
                     RunCreation::Reused(run) => (run, false),
+                    RunCreation::ReusedOutcome { .. } => {
+                        panic!("an active run must be reused before its body is evicted")
+                    }
                 };
                 // Every response, including those which lost the race, can
                 // already replay the reader's turn without waiting for its owner.
@@ -1132,113 +1261,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recent_idempotency_keys_survive_run_eviction_and_a_bound_is_still_enforced() {
-        let registry =
-            RunRegistry::with_limits_for_test(16, 2, Duration::from_secs(60), 8);
-        let initial = UiEventKind::UserMessage {
-            text: "keyed".into(),
-        };
-        let RunCreation::Created(keyed) = registry
-            .create_or_reuse(Some("recent-key"), [1; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("first submission owns execution");
-        };
-        keyed.cancel().await.unwrap();
-        let mut keyless = Vec::new();
-        for index in 0..2 {
-            let RunCreation::Created(run) = registry
-                .create_or_reuse(None, [2 + index; 32], initial.clone())
-                .unwrap()
-            else {
-                panic!("keyless submission owns execution");
-            };
-            run.cancel().await.unwrap();
-            keyless.push(run.id().clone());
-        }
-        // Eviction preferred the keyless runs, so the recent keyed run and its
-        // replayable journal remain registered and idempotent.
-        assert!(matches!(
-            registry.get(&keyless[0]),
-            Err(RunRegistryError::NotFound)
-        ));
-        assert_eq!(
-            keyed.replay(0, None).await.unwrap().events.last().unwrap().kind,
-            UiEventKind::RunStopped {
-                reason: StopReason::Cancelled
-            }
-        );
-        let RunCreation::Reused(reused) = registry
-            .create_or_reuse(Some("recent-key"), [1; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("recent keyed run must be reused");
-        };
-        assert_eq!(reused.id(), keyed.id());
-        assert!(matches!(
-            registry.create_or_reuse(Some("recent-key"), [9; 32], initial.clone()),
-            Err(RunRegistryError::IdempotencyConflict)
-        ));
-
-        let bounded =
-            RunRegistry::with_limits_for_test(16, 8, Duration::from_secs(60), 2);
-        let RunCreation::Created(first) = bounded
-            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("first bounded key");
-        };
-        first.cancel().await.unwrap();
-        let RunCreation::Created(second) = bounded
-            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("second bounded key");
-        };
-        second.cancel().await.unwrap();
-        let RunCreation::Created(third) = bounded
-            .create_or_reuse(Some("key-three"), [3; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("third bounded key");
-        };
-        third.cancel().await.unwrap();
-        let RunCreation::Reused(second_again) = bounded
-            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("recent bounded keys remain reusable");
-        };
-        assert_eq!(second_again.id(), second.id());
-        let RunCreation::Reused(third_again) = bounded
-            .create_or_reuse(Some("key-three"), [3; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("recent bounded keys remain reusable");
-        };
-        assert_eq!(third_again.id(), third.id());
-        let RunCreation::Created(replaced) = bounded
-            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
-            .unwrap()
-        else {
-            panic!("the oldest key was evicted and may start a fresh run");
-        };
-        assert_ne!(replaced.id(), first.id());
-        let RunCreation::Reused(third_still_recent) = bounded
-            .create_or_reuse(Some("key-three"), [3; 32], initial)
-            .unwrap()
-        else {
-            panic!("the newest key survives the replacement submission");
-        };
-        assert_eq!(third_still_recent.id(), third.id());
-    }
-
-    #[tokio::test]
-    async fn evicting_a_keyed_run_removes_its_key_and_expired_keys_no_longer_deduplicate() {
+    async fn idempotency_tombstones_survive_terminal_and_key_eviction_for_the_full_ttl() {
         let registry =
             RunRegistry::with_limits_for_test(16, 1, Duration::from_secs(60), 8);
         let initial = UiEventKind::UserMessage {
-            text: "expiring".into(),
+            text: "keyed".into(),
         };
         let RunCreation::Created(old) = registry
             .create_or_reuse(Some("old-key"), [1; 32], initial.clone())
@@ -1246,25 +1273,58 @@ mod tests {
         else {
             panic!("first keyed run");
         };
-        old.cancel().await.unwrap();
+        old.append(UiEventKind::RunStopped {
+            reason: StopReason::Succeeded,
+        })
+        .await
+        .unwrap();
         let RunCreation::Created(newer) = registry
             .create_or_reuse(Some("newer-key"), [2; 32], initial.clone())
             .unwrap()
         else {
             panic!("second keyed run");
         };
-        newer.cancel().await.unwrap();
-        // Both runs were keyed and only the newest terminal run fits: the old
-        // run and its key disappear together, so retrying starts fresh rather
-        // than failing with not_found.
+        newer
+            .append(UiEventKind::RunStopped {
+                reason: StopReason::Succeeded,
+            })
+            .await
+            .unwrap();
+        // Only one terminal body fits: the old keyed run body is evicted, but
+        // its compact tombstone keeps the prior outcome for the full TTL.
         assert!(matches!(registry.get(old.id()), Err(RunRegistryError::NotFound)));
-        let RunCreation::Created(replacement) = registry
+        assert!(matches!(old.replay(0, None).await, Err(RunRegistryError::NotFound)));
+        let runs_before = registry.all().unwrap().len();
+        let RunCreation::ReusedOutcome { run_id, outcome } = registry
             .create_or_reuse(Some("old-key"), [1; 32], initial.clone())
             .unwrap()
         else {
-            panic!("evicted key must be reusable for a fresh run");
+            panic!("evicted keyed run must reuse its tombstone");
         };
-        assert_ne!(replacement.id(), old.id());
+        assert_eq!(run_id, *old.id());
+        assert_eq!(outcome, RunOutcome::Finished(RunStateDto::Succeeded));
+        assert_eq!(
+            registry.all().unwrap().len(),
+            runs_before,
+            "a tombstoned retry must never create a new run"
+        );
+        assert!(matches!(
+            registry.create_or_reuse(Some("old-key"), [9; 32], initial.clone()),
+            Err(RunRegistryError::IdempotencyConflict)
+        ));
+        let RunCreation::Reused(reused) = registry
+            .create_or_reuse(Some("newer-key"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("retained keyed run must be reused");
+        };
+        assert_eq!(reused.id(), newer.id());
+        assert_eq!(
+            reused.replay(0, None).await.unwrap().events.last().unwrap().kind,
+            UiEventKind::RunStopped {
+                reason: StopReason::Succeeded
+            }
+        );
 
         let ttl_registry =
             RunRegistry::with_limits_for_test(16, 8, Duration::from_secs(60), 8);
@@ -1276,36 +1336,149 @@ mod tests {
         };
         expiring.cancel().await.unwrap();
         ttl_registry.prune_at(Instant::now() + Duration::from_secs(61));
-        // The key expired, but the recent terminal run itself is still
-        // replayable and retrying under the expired key creates a new run.
+        // The key expired after the TTL even though its run body remains
+        // replayable; a new submission may now start a fresh run.
         let replayable = ttl_registry.get(expiring.id()).expect("run retained");
         assert!(replayable.summary().await.unwrap().stopped);
         let RunCreation::Created(fresh) = ttl_registry
-            .create_or_reuse(Some("ttl-key"), [3; 32], initial)
+            .create_or_reuse(Some("ttl-key"), [3; 32], initial.clone())
             .unwrap()
         else {
             panic!("expired key must not reuse the terminal run");
         };
         assert_ne!(fresh.id(), expiring.id());
+    }
 
-        let active_registry =
+    #[tokio::test]
+    async fn idempotency_capacity_preserves_unexpired_keys_and_never_starts_a_duplicate_run() {
+        let registry =
+            RunRegistry::with_limits_for_test(16, 8, Duration::from_secs(60), 2);
+        let initial = UiEventKind::UserMessage {
+            text: "bounded".into(),
+        };
+        let RunCreation::Created(first) = registry
+            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("first bounded run");
+        };
+        first.cancel().await.unwrap();
+        let RunCreation::Created(second) = registry
+            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("second bounded run");
+        };
+        second.cancel().await.unwrap();
+        let runs_before = registry.all().unwrap().len();
+        // At key capacity a new keyed submission is refused instead of
+        // forgetting an unexpired key and allowing a duplicate retry later.
+        assert!(matches!(
+            registry.create_or_reuse(Some("key-three"), [3; 32], initial.clone()),
+            Err(RunRegistryError::IdempotencyCapacity)
+        ));
+        assert_eq!(registry.all().unwrap().len(), runs_before);
+        let RunCreation::Reused(first_again) = registry
+            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("unexpired key-one must still deduplicate");
+        };
+        assert_eq!(first_again.id(), first.id());
+        let RunCreation::Reused(second_again) = registry
+            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("unexpired key-two must still deduplicate");
+        };
+        assert_eq!(second_again.id(), second.id());
+        assert!(matches!(
+            registry.create_or_reuse(Some("key-one"), [9; 32], initial.clone()),
+            Err(RunRegistryError::IdempotencyConflict)
+        ));
+        registry.prune_at(Instant::now() + Duration::from_secs(61));
+        let RunCreation::Created(third) = registry
+            .create_or_reuse(Some("key-three"), [3; 32], initial)
+            .unwrap()
+        else {
+            panic!("expired keys free capacity for a new key");
+        };
+        assert_ne!(third.id(), first.id());
+        assert_ne!(third.id(), second.id());
+    }
+
+    #[tokio::test]
+    async fn an_active_runs_key_never_expires_while_it_is_in_flight() {
+        let registry =
             RunRegistry::with_limits_for_test(16, 1, Duration::from_secs(60), 1);
         let active_kind = UiEventKind::UserMessage {
             text: "long in flight".into(),
         };
-        let RunCreation::Created(active) = active_registry
+        let RunCreation::Created(active) = registry
             .create_or_reuse(Some("active-key"), [4; 32], active_kind.clone())
             .unwrap()
         else {
             panic!("active keyed run");
         };
-        active_registry.prune_at(Instant::now() + Duration::from_secs(3600));
-        let RunCreation::Reused(still_active) = active_registry
+        registry.prune_at(Instant::now() + Duration::from_secs(3600));
+        let RunCreation::Reused(still_active) = registry
             .create_or_reuse(Some("active-key"), [4; 32], active_kind)
             .unwrap()
         else {
             panic!("an active run's key must survive TTL pruning");
         };
         assert_eq!(still_active.id(), active.id());
+    }
+
+    #[tokio::test]
+    async fn leased_terminal_runs_are_pinned_against_eviction_until_released() {
+        let registry =
+            RunRegistry::with_limits_for_test(16, 1, Duration::from_secs(60), 8);
+        let pinned = registry.create().unwrap();
+        pinned
+            .append(UiEventKind::RunStopped {
+                reason: StopReason::Succeeded,
+            })
+            .await
+            .unwrap();
+        let lease = registry.lease(pinned.id()).unwrap();
+        let mut others = Vec::new();
+        for _ in 0..2 {
+            let run = registry.create().unwrap();
+            run.append(UiEventKind::RunStopped {
+                reason: StopReason::Succeeded,
+            })
+            .await
+            .unwrap();
+            others.push(run);
+        }
+        // The oldest terminal run is pinned, so eviction skipped it and chose
+        // the oldest unpinned terminal run instead.
+        assert!(registry.get(pinned.id()).is_ok());
+        assert!(matches!(
+            registry.get(others[0].id()),
+            Err(RunRegistryError::NotFound)
+        ));
+        assert!(registry.get(others[1].id()).is_ok());
+        let nested = registry.lease(pinned.id()).unwrap();
+        let replay = nested.replay(0, None).await.expect("pinned replay");
+        assert_eq!(replay.events.len(), 1);
+        drop(nested);
+        assert!(registry.get(pinned.id()).is_ok(), "outer lease remains held");
+        drop(lease);
+        registry.prune_at(Instant::now());
+        assert!(matches!(
+            registry.get(pinned.id()),
+            Err(RunRegistryError::NotFound)
+        ));
+        assert!(matches!(
+            pinned.replay(0, None).await,
+            Err(RunRegistryError::NotFound)
+        ));
+        assert!(matches!(
+            registry.lease(pinned.id()),
+            Err(RunRegistryError::NotFound)
+        ));
+        assert!(registry.get(others[1].id()).is_ok());
     }
 }
