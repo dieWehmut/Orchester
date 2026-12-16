@@ -28,6 +28,7 @@ use crate::{
     run_contract::{
         RunReplayRequestDto, RunReplayResponseDto, RunSnapshotDto, RunStreamFrameDto,
         RunSummaryDto, StartRunRequest, StartRunResponse, RUN_IDEMPOTENCY_KEY_MAX_BYTES,
+        RUN_REPLAY_DEFAULT_LIMIT,
     },
     run_registry::{RunCreation, RunHandle, RunRegistryError},
     ServerContext,
@@ -382,33 +383,49 @@ async fn stream_run_events(
     mut receiver: tokio::sync::broadcast::Receiver<RunStreamFrameDto>,
     after_sequence: u64,
 ) {
-    let replay = match run.replay(after_sequence, None).await {
-        Ok(replay) => replay,
-        Err(RunRegistryError::RetentionExceeded {
-            requested_after_sequence,
-            oldest_sequence,
-            latest_sequence,
-        }) => {
-            let frame = RunStreamFrameDto::ResyncRequired {
-                run_id: run.id().clone(),
+    let mut latest_sequence = after_sequence;
+    // A reconnecting client can lag further than one replay page. Follow the
+    // cursor page by page until the journal is caught up so intermediate
+    // events and the terminal frame are never skipped.
+    loop {
+        let replay = match run
+            .replay(latest_sequence, Some(RUN_REPLAY_DEFAULT_LIMIT))
+            .await
+        {
+            Ok(replay) => replay,
+            Err(RunRegistryError::RetentionExceeded {
                 requested_after_sequence,
                 oldest_sequence,
                 latest_sequence,
-                reason: crate::run_contract::ResyncReason::RetentionExceeded,
-            };
-            let _ = send_run_frame(&mut socket, frame).await;
-            return;
+            }) => {
+                let frame = RunStreamFrameDto::ResyncRequired {
+                    run_id: run.id().clone(),
+                    requested_after_sequence,
+                    oldest_sequence,
+                    latest_sequence,
+                    reason: crate::run_contract::ResyncReason::RetentionExceeded,
+                };
+                let _ = send_run_frame(&mut socket, frame).await;
+                return;
+            }
+            Err(_) => return,
+        };
+        let has_more = replay.has_more;
+        let mut advanced = false;
+        for event in replay.events {
+            latest_sequence = event.sequence;
+            advanced = true;
+            if send_run_frame(&mut socket, RunStreamFrameDto::Event { event })
+                .await
+                .is_err()
+            {
+                return;
+            }
         }
-        Err(_) => return,
-    };
-
-    let mut latest_sequence = after_sequence;
-    for event in replay.events {
-        latest_sequence = event.sequence;
-        if send_run_frame(&mut socket, RunStreamFrameDto::Event { event })
-            .await
-            .is_err()
-        {
+        if !has_more {
+            break;
+        }
+        if !advanced {
             return;
         }
     }
@@ -1075,6 +1092,118 @@ mod tests {
         assert_eq!(frame["reason"], "retention_exceeded");
 
         let _ = socket.close(None).await;
+    }
+
+    #[tokio::test]
+    async fn event_socket_paginates_replay_beyond_one_page_through_the_terminal_frame() {
+        let context = ServerContext::new(None, ServerControl::new());
+        let run = context.runs().create().expect("create run");
+        let total = 230_u64;
+        for sequence in 1..=total {
+            let kind = if sequence == total {
+                UiEventKind::RunStopped {
+                    reason: StopReason::Succeeded,
+                }
+            } else {
+                UiEventKind::Message {
+                    text: format!("event {sequence}"),
+                }
+            };
+            run.append(kind).await.expect("append event");
+        }
+        let address = serve(context.clone()).await;
+        let cursor = 5_u64;
+        let (mut socket, _) = connect_async(format!(
+            "ws://{address}/api/v1/runs/{}/events?after_sequence={cursor}",
+            run.id().0
+        ))
+        .await
+        .expect("connect run socket");
+        let mut sequences = Vec::new();
+        for expected in (cursor + 1)..=total {
+            let frame = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                read_socket_json(&mut socket),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("missing replay frame {expected}"));
+            assert_eq!(frame["type"], "event");
+            assert_eq!(frame["event"]["sequence"], expected);
+            if expected == total {
+                assert_eq!(frame["event"]["kind"]["type"], "run_stopped");
+                assert_eq!(frame["event"]["kind"]["reason"], "succeeded");
+            }
+            sequences.push(frame["event"]["sequence"].as_u64().unwrap());
+        }
+        assert_eq!(
+            sequences,
+            ((cursor + 1)..=total).collect::<Vec<_>>(),
+            "every event after the cursor arrives once and in order"
+        );
+        let _ = socket.close(None).await;
+    }
+
+    #[tokio::test]
+    async fn evicted_runs_report_not_found_over_http_replay_and_socket() {
+        let context = ServerContext::new(None, ServerControl::new());
+        let active = context.runs().create().expect("create active run");
+        active
+            .append(UiEventKind::Message {
+                text: "still running".into(),
+            })
+            .await
+            .expect("append active event");
+        let mut oldest = None;
+        for index in 0..70 {
+            let run = context.runs().create().expect("create terminal run");
+            run.append(UiEventKind::RunStopped {
+                reason: StopReason::Succeeded,
+            })
+            .await
+            .expect("append terminal event");
+            if index == 0 {
+                oldest = Some(run.id().0.clone());
+            }
+        }
+        let evicted = oldest.expect("first terminal run");
+        let snapshot = app_router(context.clone())
+            .oneshot(
+                Request::get(format!("/api/v1/runs/{evicted}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_body(snapshot).await["code"], "not_found");
+        let replay = app_router(context.clone())
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{evicted}/replay"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"after_sequence":0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_body(replay).await["code"], "not_found");
+        let active_snapshot = app_router(context.clone())
+            .oneshot(
+                Request::get(format!("/api/v1/runs/{}", active.id().0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(active_snapshot.status(), StatusCode::OK);
+        let address = serve(context).await;
+        let error = connect_async(format!("ws://{address}/api/v1/runs/{evicted}/events"))
+            .await
+            .expect_err("evicted runs must not upgrade");
+        assert!(
+            error.to_string().contains("404") || format!("{error:?}").contains("404"),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

@@ -1,6 +1,10 @@
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex as StdMutex},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex as StdMutex, Weak,
+    },
+    time::{Duration, Instant},
 };
 
 use getrandom::fill as fill_random;
@@ -19,6 +23,26 @@ use crate::run_contract::{
 };
 
 const DEFAULT_RETENTION: usize = 256;
+const DEFAULT_MAX_TERMINAL_RUNS: usize = 64;
+const DEFAULT_IDEMPOTENCY_TTL: Duration = Duration::from_secs(60 * 60);
+const DEFAULT_MAX_IDEMPOTENCY_KEYS: usize = 1_024;
+
+#[derive(Clone, Copy)]
+struct RegistryLimits {
+    max_terminal_runs: usize,
+    idempotency_ttl: Duration,
+    max_idempotency_keys: usize,
+}
+
+impl Default for RegistryLimits {
+    fn default() -> Self {
+        Self {
+            max_terminal_runs: DEFAULT_MAX_TERMINAL_RUNS,
+            idempotency_ttl: DEFAULT_IDEMPOTENCY_TTL,
+            max_idempotency_keys: DEFAULT_MAX_IDEMPOTENCY_KEYS,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct RunRegistry {
@@ -34,6 +58,8 @@ impl Default for RunRegistry {
 struct RegistryInner {
     history: Option<Arc<orchester_anwendung::SessionHistory>>,
     retention: usize,
+    limits: RegistryLimits,
+    terminal_clock: Arc<AtomicU64>,
     state: StdMutex<RegistryState>,
 }
 
@@ -45,15 +71,20 @@ struct RegistryState {
 struct IdempotencyEntry {
     fingerprint: [u8; 32],
     run_id: RunId,
+    created_at: Instant,
 }
 
 struct RunEntry {
+    registry: Weak<RegistryInner>,
     history: Option<Arc<orchester_anwendung::SessionHistory>>,
     id: RunId,
     retention: usize,
     state: Mutex<RunMutable>,
     frames: broadcast::Sender<RunStreamFrameDto>,
     cancellation: CancellationToken,
+    evicted: AtomicBool,
+    terminal_order: AtomicU64,
+    terminal_clock: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -114,6 +145,14 @@ impl RunRegistry {
         retention: usize,
         history: Option<Arc<orchester_anwendung::SessionHistory>>,
     ) -> Self {
+        Self::with_limits(retention, history, RegistryLimits::default())
+    }
+
+    fn with_limits(
+        retention: usize,
+        history: Option<Arc<orchester_anwendung::SessionHistory>>,
+        limits: RegistryLimits,
+    ) -> Self {
         let retention = if retention == 0 {
             DEFAULT_RETENTION
         } else {
@@ -123,11 +162,38 @@ impl RunRegistry {
             inner: Arc::new(RegistryInner {
                 retention,
                 history,
+                limits,
+                terminal_clock: Arc::new(AtomicU64::new(0)),
                 state: StdMutex::new(RegistryState {
                     runs: HashMap::new(),
                     idempotency: HashMap::new(),
                 }),
             }),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_limits_for_test(
+        retention: usize,
+        max_terminal_runs: usize,
+        idempotency_ttl: Duration,
+        max_idempotency_keys: usize,
+    ) -> Self {
+        Self::with_limits(
+            retention,
+            None,
+            RegistryLimits {
+                max_terminal_runs,
+                idempotency_ttl,
+                max_idempotency_keys,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    fn prune_at(&self, now: Instant) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            self.inner.prune(&mut state, now, None);
         }
     }
 
@@ -161,6 +227,8 @@ impl RunRegistry {
             .state
             .lock()
             .map_err(|_| RunRegistryError::LockPoisoned)?;
+        let now = Instant::now();
+        self.inner.prune(&mut state, now, None);
 
         if let Some(entry) = idempotency_key.and_then(|key| state.idempotency.get(key)) {
             if entry.fingerprint != fingerprint {
@@ -186,8 +254,10 @@ impl RunRegistry {
                 IdempotencyEntry {
                     fingerprint,
                     run_id: run.id().clone(),
+                    created_at: now,
                 },
             );
+            self.inner.prune(&mut state, now, Some(key));
         }
         Ok(RunCreation::Created(run))
     }
@@ -202,14 +272,19 @@ impl RunRegistry {
             .state
             .lock()
             .map_err(|_| RunRegistryError::LockPoisoned)?;
+        let now = Instant::now();
+        self.inner.prune(&mut state, now, None);
         create_entry_locked(&self.inner, &mut state, initial_kind)
     }
 
     pub(crate) fn get(&self, run_id: &RunId) -> Result<RunHandle, RunRegistryError> {
-        self.inner
+        let mut state = self
+            .inner
             .state
             .lock()
-            .map_err(|_| RunRegistryError::LockPoisoned)?
+            .map_err(|_| RunRegistryError::LockPoisoned)?;
+        self.inner.prune(&mut state, Instant::now(), None);
+        state
             .runs
             .get(run_id)
             .cloned()
@@ -218,11 +293,13 @@ impl RunRegistry {
     }
 
     pub(crate) fn all(&self) -> Result<Vec<RunHandle>, RunRegistryError> {
-        Ok(self
+        let mut state = self
             .inner
             .state
             .lock()
-            .map_err(|_| RunRegistryError::LockPoisoned)?
+            .map_err(|_| RunRegistryError::LockPoisoned)?;
+        self.inner.prune(&mut state, Instant::now(), None);
+        Ok(state
             .runs
             .values()
             .map(|entry| RunHandle {
@@ -232,8 +309,116 @@ impl RunRegistry {
     }
 }
 
+impl RegistryInner {
+    fn prune(&self, state: &mut RegistryState, now: Instant, protect: Option<&str>) {
+        self.prune_idempotency(state, now, protect);
+        self.prune_terminal_runs(state);
+    }
+
+    fn prune_idempotency(&self, state: &mut RegistryState, now: Instant, protect: Option<&str>) {
+        // Keys of active runs never expire: forgetting one would let a retry
+        // start the same in-flight submission twice.
+        let active_runs: HashSet<RunId> = state
+            .runs
+            .iter()
+            .filter(|(_, entry)| entry.is_active())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let ttl = self.limits.idempotency_ttl;
+        let expired: Vec<String> = state
+            .idempotency
+            .iter()
+            .filter(|(key, entry)| {
+                Some(key.as_str()) != protect
+                    && now.saturating_duration_since(entry.created_at) >= ttl
+                    && !active_runs.contains(&entry.run_id)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            state.idempotency.remove(&key);
+        }
+        let excess = state
+            .idempotency
+            .len()
+            .saturating_sub(self.limits.max_idempotency_keys);
+        if excess == 0 {
+            return;
+        }
+        let mut candidates: Vec<(Instant, String)> = state
+            .idempotency
+            .iter()
+            .filter(|(key, entry)| {
+                Some(key.as_str()) != protect && !active_runs.contains(&entry.run_id)
+            })
+            .map(|(key, entry)| (entry.created_at, key.clone()))
+            .collect();
+        candidates.sort_unstable_by_key(|(created_at, _)| *created_at);
+        for (_, key) in candidates.into_iter().take(excess) {
+            state.idempotency.remove(&key);
+        }
+    }
+
+    fn prune_terminal_runs(&self, state: &mut RegistryState) {
+        let keyed_runs: HashSet<RunId> = state
+            .idempotency
+            .values()
+            .map(|entry| entry.run_id.clone())
+            .collect();
+        let mut terminal: Vec<(bool, u64, RunId)> = state
+            .runs
+            .iter()
+            .filter_map(|(id, entry)| {
+                let order = entry.terminal_order();
+                (order != 0).then(|| (keyed_runs.contains(id), order, id.clone()))
+            })
+            .collect();
+        if terminal.len() <= self.limits.max_terminal_runs {
+            return;
+        }
+        // Preserve idempotent submissions first: evict unkeyed terminal runs
+        // oldest first, then the oldest keyed runs (and their keys) only when
+        // the bound still requires it. Active runs are never candidates.
+        terminal.sort_unstable_by(|left, right| {
+            left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+        });
+        let excess = terminal.len().saturating_sub(self.limits.max_terminal_runs);
+        for (_, _, id) in terminal.into_iter().take(excess) {
+            if let Some(entry) = state.runs.remove(&id) {
+                entry
+                    .evicted
+                    .store(true, Ordering::Release);
+            }
+            state.idempotency.retain(|_, entry| entry.run_id != id);
+        }
+    }
+}
+
+impl RunEntry {
+    fn is_active(&self) -> bool {
+        self.terminal_order() == 0
+    }
+
+    fn terminal_order(&self) -> u64 {
+        self.terminal_order.load(Ordering::Acquire)
+    }
+
+    fn mark_terminal(&self) {
+        if self.terminal_order() != 0 {
+            return;
+        }
+        let order = self
+            .terminal_clock
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let _ = self
+            .terminal_order
+            .compare_exchange(0, order, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
 fn create_entry_locked(
-    inner: &RegistryInner,
+    inner: &Arc<RegistryInner>,
     state: &mut RegistryState,
     initial_kind: Option<UiEventKind>,
 ) -> Result<RunHandle, RunRegistryError> {
@@ -246,14 +431,26 @@ fn create_entry_locked(
         if let Some(kind) = initial_kind.clone() {
             append_to_state(&id, inner.retention, &mut mutable, kind)?;
         }
+        let initial_terminal_order = if mutable.stopped {
+            inner
+                .terminal_clock
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1)
+        } else {
+            0
+        };
         let (frames, _) = broadcast::channel(inner.retention.max(32));
         let entry = Arc::new(RunEntry {
+            registry: Arc::downgrade(inner),
             history: inner.history.clone(),
             id: id.clone(),
             retention: inner.retention,
             state: Mutex::new(mutable),
             frames,
             cancellation: CancellationToken::new(),
+            evicted: AtomicBool::new(false),
+            terminal_order: AtomicU64::new(initial_terminal_order),
+            terminal_clock: Arc::clone(&inner.terminal_clock),
         });
         state.runs.insert(id, Arc::clone(&entry));
         return Ok(RunHandle { entry });
@@ -266,7 +463,16 @@ impl RunHandle {
         &self.entry.id
     }
 
+    fn ensure_registered(&self) -> Result<(), RunRegistryError> {
+        if self.entry.evicted.load(Ordering::Acquire) {
+            Err(RunRegistryError::NotFound)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) fn bind_durable_run(&self, durable_id: &str) -> Result<(), RunRegistryError> {
+        self.ensure_registered()?;
         if let Some(history) = &self.entry.history {
             history
                 .bind_conversation_run(self.id(), durable_id)
@@ -288,6 +494,7 @@ impl RunHandle {
         kind: UiEventKind,
     ) -> Result<UiEventEnvelope, RunRegistryError> {
         let mut state = self.entry.state.lock().await;
+        self.ensure_registered()?;
         let mut candidate = state.clone();
         let event = append_to_state(self.id(), self.retention(), &mut candidate, kind)?;
         if let Some(history) = &self.entry.history {
@@ -295,7 +502,11 @@ impl RunHandle {
                 .record_conversation_envelope(&event)
                 .map_err(|_| RunRegistryError::HistoryUnavailable)?;
         }
+        let terminal = candidate.stopped;
         *state = candidate;
+        if terminal {
+            self.entry.mark_terminal();
+        }
         let frame = RunStreamFrameDto::Event {
             event: event.clone(),
         };
@@ -304,11 +515,19 @@ impl RunHandle {
         // sequence N+1 before N, which would make streaming clients skip N.
         let _ = self.entry.frames.send(frame);
         drop(state);
+        if terminal {
+            if let Some(inner) = self.entry.registry.upgrade() {
+                if let Ok(mut registry_state) = inner.state.lock() {
+                    inner.prune(&mut registry_state, Instant::now(), None);
+                }
+            }
+        }
         Ok(event)
     }
 
     pub(crate) async fn snapshot(&self) -> Result<RunSnapshotDto, RunRegistryError> {
         let state = self.entry.state.lock().await;
+        self.ensure_registered()?;
         let mut snapshot = snapshot_from_state(self.id().clone(), &state);
         if let Some(history) = &self.entry.history {
             let events = history
@@ -323,6 +542,7 @@ impl RunHandle {
     }
 
     pub(crate) fn initial_event(&self) -> Result<UiEventEnvelope, RunRegistryError> {
+        self.ensure_registered()?;
         self.entry
             .state
             .try_lock()
@@ -335,6 +555,7 @@ impl RunHandle {
 
     #[cfg(test)]
     pub(crate) fn persist_initial_history(&self) -> Result<(), RunRegistryError> {
+        self.ensure_registered()?;
         if let Some(history) = &self.entry.history {
             let state = self
                 .entry
@@ -355,11 +576,13 @@ impl RunHandle {
         after_sequence: u64,
         limit: Option<u32>,
     ) -> Result<RunReplayResponseDto, RunRegistryError> {
+        self.ensure_registered()?;
         let limit = limit.unwrap_or(RUN_REPLAY_DEFAULT_LIMIT);
         if limit == 0 || limit > RUN_REPLAY_MAX_LIMIT {
             return Err(RunRegistryError::InvalidLimit);
         }
         let state = self.entry.state.lock().await;
+        self.ensure_registered()?;
         if state.latest_sequence > 0
             && state.oldest_sequence > 1
             && after_sequence.saturating_add(1) < state.oldest_sequence
@@ -388,6 +611,7 @@ impl RunHandle {
     }
 
     pub(crate) async fn cancel(&self) -> Result<RunSummaryDto, RunRegistryError> {
+        self.ensure_registered()?;
         self.entry.cancellation.cancel();
         let stopped = self.entry.state.lock().await.stopped;
         if !stopped {
@@ -402,6 +626,7 @@ impl RunHandle {
 
     pub(crate) async fn summary(&self) -> Result<RunSummaryDto, RunRegistryError> {
         let state = self.entry.state.lock().await;
+        self.ensure_registered()?;
         Ok(RunSummaryDto {
             run_id: self.id().clone(),
             usage: state.usage,
@@ -851,5 +1076,236 @@ mod tests {
             run.snapshot().await.expect("snapshot").state,
             RunStateDto::Cancelled
         );
+    }
+
+    #[tokio::test]
+    async fn terminal_runs_are_bounded_and_active_runs_are_never_evicted() {
+        let registry =
+            RunRegistry::with_limits_for_test(16, 3, Duration::from_secs(60), 16);
+        let active = registry.create().expect("active run");
+        active
+            .append(UiEventKind::UserMessage {
+                text: "in flight".into(),
+            })
+            .await
+            .unwrap();
+        let mut terminal = Vec::new();
+        for index in 0..6 {
+            let run = registry.create().expect("terminal run");
+            run.append(UiEventKind::Message {
+                text: format!("run {index}"),
+            })
+            .await
+            .unwrap();
+            run.cancel().await.unwrap();
+            terminal.push(run);
+        }
+        for run in &terminal[..3] {
+            assert!(matches!(
+                registry.get(run.id()),
+                Err(RunRegistryError::NotFound)
+            ));
+            assert!(matches!(
+                run.snapshot().await,
+                Err(RunRegistryError::NotFound)
+            ));
+            assert!(matches!(
+                run.replay(0, None).await,
+                Err(RunRegistryError::NotFound)
+            ));
+            assert!(matches!(
+                run.append(UiEventKind::Message { text: "late".into() }).await,
+                Err(RunRegistryError::NotFound)
+            ));
+        }
+        for run in &terminal[3..] {
+            let retained = registry.get(run.id()).expect("recent terminal run retained");
+            assert!(retained.summary().await.unwrap().stopped);
+        }
+        assert_eq!(registry.all().unwrap().len(), 4);
+        let still_active = registry.get(active.id()).expect("active run retained");
+        assert_eq!(
+            still_active.snapshot().await.unwrap().state,
+            RunStateDto::Running
+        );
+        assert!(!still_active.summary().await.unwrap().stopped);
+    }
+
+    #[tokio::test]
+    async fn recent_idempotency_keys_survive_run_eviction_and_a_bound_is_still_enforced() {
+        let registry =
+            RunRegistry::with_limits_for_test(16, 2, Duration::from_secs(60), 8);
+        let initial = UiEventKind::UserMessage {
+            text: "keyed".into(),
+        };
+        let RunCreation::Created(keyed) = registry
+            .create_or_reuse(Some("recent-key"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("first submission owns execution");
+        };
+        keyed.cancel().await.unwrap();
+        let mut keyless = Vec::new();
+        for index in 0..2 {
+            let RunCreation::Created(run) = registry
+                .create_or_reuse(None, [2 + index; 32], initial.clone())
+                .unwrap()
+            else {
+                panic!("keyless submission owns execution");
+            };
+            run.cancel().await.unwrap();
+            keyless.push(run.id().clone());
+        }
+        // Eviction preferred the keyless runs, so the recent keyed run and its
+        // replayable journal remain registered and idempotent.
+        assert!(matches!(
+            registry.get(&keyless[0]),
+            Err(RunRegistryError::NotFound)
+        ));
+        assert_eq!(
+            keyed.replay(0, None).await.unwrap().events.last().unwrap().kind,
+            UiEventKind::RunStopped {
+                reason: StopReason::Cancelled
+            }
+        );
+        let RunCreation::Reused(reused) = registry
+            .create_or_reuse(Some("recent-key"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("recent keyed run must be reused");
+        };
+        assert_eq!(reused.id(), keyed.id());
+        assert!(matches!(
+            registry.create_or_reuse(Some("recent-key"), [9; 32], initial.clone()),
+            Err(RunRegistryError::IdempotencyConflict)
+        ));
+
+        let bounded =
+            RunRegistry::with_limits_for_test(16, 8, Duration::from_secs(60), 2);
+        let RunCreation::Created(first) = bounded
+            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("first bounded key");
+        };
+        first.cancel().await.unwrap();
+        let RunCreation::Created(second) = bounded
+            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("second bounded key");
+        };
+        second.cancel().await.unwrap();
+        let RunCreation::Created(third) = bounded
+            .create_or_reuse(Some("key-three"), [3; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("third bounded key");
+        };
+        third.cancel().await.unwrap();
+        let RunCreation::Reused(second_again) = bounded
+            .create_or_reuse(Some("key-two"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("recent bounded keys remain reusable");
+        };
+        assert_eq!(second_again.id(), second.id());
+        let RunCreation::Reused(third_again) = bounded
+            .create_or_reuse(Some("key-three"), [3; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("recent bounded keys remain reusable");
+        };
+        assert_eq!(third_again.id(), third.id());
+        let RunCreation::Created(replaced) = bounded
+            .create_or_reuse(Some("key-one"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("the oldest key was evicted and may start a fresh run");
+        };
+        assert_ne!(replaced.id(), first.id());
+        let RunCreation::Reused(third_still_recent) = bounded
+            .create_or_reuse(Some("key-three"), [3; 32], initial)
+            .unwrap()
+        else {
+            panic!("the newest key survives the replacement submission");
+        };
+        assert_eq!(third_still_recent.id(), third.id());
+    }
+
+    #[tokio::test]
+    async fn evicting_a_keyed_run_removes_its_key_and_expired_keys_no_longer_deduplicate() {
+        let registry =
+            RunRegistry::with_limits_for_test(16, 1, Duration::from_secs(60), 8);
+        let initial = UiEventKind::UserMessage {
+            text: "expiring".into(),
+        };
+        let RunCreation::Created(old) = registry
+            .create_or_reuse(Some("old-key"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("first keyed run");
+        };
+        old.cancel().await.unwrap();
+        let RunCreation::Created(newer) = registry
+            .create_or_reuse(Some("newer-key"), [2; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("second keyed run");
+        };
+        newer.cancel().await.unwrap();
+        // Both runs were keyed and only the newest terminal run fits: the old
+        // run and its key disappear together, so retrying starts fresh rather
+        // than failing with not_found.
+        assert!(matches!(registry.get(old.id()), Err(RunRegistryError::NotFound)));
+        let RunCreation::Created(replacement) = registry
+            .create_or_reuse(Some("old-key"), [1; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("evicted key must be reusable for a fresh run");
+        };
+        assert_ne!(replacement.id(), old.id());
+
+        let ttl_registry =
+            RunRegistry::with_limits_for_test(16, 8, Duration::from_secs(60), 8);
+        let RunCreation::Created(expiring) = ttl_registry
+            .create_or_reuse(Some("ttl-key"), [3; 32], initial.clone())
+            .unwrap()
+        else {
+            panic!("ttl run");
+        };
+        expiring.cancel().await.unwrap();
+        ttl_registry.prune_at(Instant::now() + Duration::from_secs(61));
+        // The key expired, but the recent terminal run itself is still
+        // replayable and retrying under the expired key creates a new run.
+        let replayable = ttl_registry.get(expiring.id()).expect("run retained");
+        assert!(replayable.summary().await.unwrap().stopped);
+        let RunCreation::Created(fresh) = ttl_registry
+            .create_or_reuse(Some("ttl-key"), [3; 32], initial)
+            .unwrap()
+        else {
+            panic!("expired key must not reuse the terminal run");
+        };
+        assert_ne!(fresh.id(), expiring.id());
+
+        let active_registry =
+            RunRegistry::with_limits_for_test(16, 1, Duration::from_secs(60), 1);
+        let active_kind = UiEventKind::UserMessage {
+            text: "long in flight".into(),
+        };
+        let RunCreation::Created(active) = active_registry
+            .create_or_reuse(Some("active-key"), [4; 32], active_kind.clone())
+            .unwrap()
+        else {
+            panic!("active keyed run");
+        };
+        active_registry.prune_at(Instant::now() + Duration::from_secs(3600));
+        let RunCreation::Reused(still_active) = active_registry
+            .create_or_reuse(Some("active-key"), [4; 32], active_kind)
+            .unwrap()
+        else {
+            panic!("an active run's key must survive TTL pruning");
+        };
+        assert_eq!(still_active.id(), active.id());
     }
 }

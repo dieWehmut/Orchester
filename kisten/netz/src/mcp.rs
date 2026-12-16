@@ -10,6 +10,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use orchester_vertrag::process::ProcessTree;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -304,10 +305,48 @@ enum Transport {
         session: Option<String>,
     },
     Stdio {
-        child: Box<Child>,
+        process: StdioProcess,
         input: ChildStdin,
         output: BufReader<ChildStdout>,
     },
+}
+
+/// Owns the stdio server together with the OS primitive that terminates its
+/// entire process tree, so timeouts and dropped sessions cannot orphan
+/// grandchildren.
+struct StdioProcess {
+    tree: ProcessTree,
+    child: Box<Child>,
+    terminated: bool,
+}
+
+impl StdioProcess {
+    fn new(tree: ProcessTree, child: Child) -> Self {
+        Self {
+            tree,
+            child: Box::new(child),
+            terminated: false,
+        }
+    }
+
+    fn terminate(&mut self) {
+        if self.terminated {
+            return;
+        }
+        self.terminated = true;
+        self.tree.terminate(&mut self.child);
+    }
+
+    async fn close(&mut self) {
+        self.terminate();
+        let _ = self.child.wait().await;
+    }
+}
+
+impl Drop for StdioProcess {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 struct Session {
     transport: Transport,
@@ -335,7 +374,9 @@ impl Session {
                 session: None,
             }
         } else {
+            let tree = ProcessTree::new().map_err(|_| ApiErrorCode::Unavailable)?;
             let mut command = Command::new(&input.command);
+            tree.configure_command(&mut command);
             command
                 .args(&input.args)
                 .current_dir(workspace)
@@ -366,13 +407,27 @@ impl Session {
                     std::env::var_os(source).ok_or(ApiErrorCode::Unavailable)?,
                 );
             }
-            #[cfg(windows)]
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: background MCP work never opens a console.
             let mut child = command.spawn().map_err(|_| ApiErrorCode::Unavailable)?;
-            let input = child.stdin.take().ok_or(ApiErrorCode::Unavailable)?;
-            let output = BufReader::new(child.stdout.take().ok_or(ApiErrorCode::Unavailable)?);
+            if tree.attach(&child).is_err() {
+                let mut process = StdioProcess::new(tree, child);
+                process.close().await;
+                return Err(ApiErrorCode::Unavailable);
+            }
+            let mut process = StdioProcess::new(tree, child);
+            let input = process
+                .child
+                .stdin
+                .take()
+                .ok_or(ApiErrorCode::Unavailable)?;
+            let output = BufReader::new(
+                process
+                    .child
+                    .stdout
+                    .take()
+                    .ok_or(ApiErrorCode::Unavailable)?,
+            );
             Transport::Stdio {
-                child: Box::new(child),
+                process,
                 input,
                 output,
             }
@@ -556,8 +611,8 @@ impl Session {
     }
     async fn close(&mut self) {
         match &mut self.transport {
-            Transport::Stdio { child, .. } => {
-                let _ = child.kill().await;
+            Transport::Stdio { process, .. } => {
+                process.close().await;
             }
             Transport::Http {
                 client,
@@ -655,5 +710,98 @@ mod tests {
         assert!(input.validate().is_err());
         input.command = "node.exe".into();
         assert!(input.validate().is_ok());
+    }
+
+    #[cfg(unix)]
+    fn process_is_gone(pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return true;
+            };
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                return true;
+            };
+            // A zombie has no running code left; init reaps it independently.
+            rest.trim_start().starts_with('Z')
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            !std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+    }
+
+    #[cfg(unix)]
+    fn read_process_tree_pids(path: &std::path::Path) -> Option<(u32, u32)> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut parts = text.split_whitespace();
+        let parent = parts.next()?.parse().ok()?;
+        let child = parts.next()?.parse().ok()?;
+        (parent != child).then_some((parent, child))
+    }
+
+    #[cfg(unix)]
+    async fn assert_stdio_process_tree_is_terminated(close_session: bool) {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let pid_file = workspace.path().join("pids");
+        let input = ServerInput {
+            name: "Process tree fixture".into(),
+            transport: "stdio".into(),
+            url: String::new(),
+            token_env: String::new(),
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "sleep 30 & echo $$ $! > \"$1\"; wait".into(),
+                "sh".into(),
+                pid_file.to_string_lossy().into_owned(),
+            ],
+            env: BTreeMap::new(),
+        };
+        let mut session = Session::connect(&input, workspace.path())
+            .await
+            .expect("spawn stdio fixture");
+        let (parent, child) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pids) = read_process_tree_pids(&pid_file) {
+                    break pids;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture writes its process ids");
+        assert!(
+            !process_is_gone(parent) && !process_is_gone(child),
+            "fixture tree must be alive before termination"
+        );
+        if close_session {
+            session.close().await;
+        } else {
+            // Dropping the session is what a timed-out `operate` future does.
+            drop(session);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !process_is_gone(parent) || !process_is_gone(child) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("closing or dropping the session must terminate the whole process tree");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_a_stdio_session_terminates_its_process_tree() {
+        assert_stdio_process_tree_is_terminated(true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_a_stdio_session_terminates_its_process_tree() {
+        assert_stdio_process_tree_is_terminated(false).await;
     }
 }
