@@ -152,7 +152,7 @@ it('drops an old response after switching computers and accepts a new server seq
   let resolve!: (value: unknown) => void
   request.mockReturnValueOnce(new Promise((r) => { resolve = r }))
   const old = control.refreshAgentStatus()
-  control.address.value = 'second'
+  control.address.value = '192.168.1.2'
   await control.connect()
   resolve(snapshot(20))
   await old

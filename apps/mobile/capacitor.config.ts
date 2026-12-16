@@ -5,7 +5,6 @@ const config: CapacitorConfig = {
   backgroundColor: "#1b110e",
   loggingBehavior: "none",
   webDir: "dist",
-  server: { cleartext: true },
   android: { allowMixedContent: true },
   plugins: {
     SystemBars: { style: "DARK", initialViewportFitValueHint: "cover" },

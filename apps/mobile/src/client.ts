@@ -4,10 +4,41 @@ export type FolderEntry = { name: string; path: string; type: 'directory' | 'fil
 export type FolderPage = { path: string; parent_path: string | null; roots: string[]; entries: FolderEntry[]; next_offset: number | null }
 export type Run = { project_id?: string; workspace?: string; created_at?: number; id: string; agent: string; prompt: string; state: string; session_id?: string | null; error_code?: string | null }
 export type Events = { events: { seq: number; event: unknown }[]; next_cursor: number; state: string }
+// Cleartext HTTP is only acceptable on the local network or a private overlay
+// (RFC1918, Tailscale CGNAT, loopback, emulator host and local-only names).
+function isPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.ts.net')
+  ) return true
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const ipv6 = host.slice(1, -1)
+    if (ipv6 === '::1' || ipv6 === '0:0:0:0:0:0:0:1') return true
+    const first = ipv6.startsWith('::') ? 0 : parseInt(ipv6.split(':')[0] || '0', 16)
+    // fc00::/7 unique local and fe80::/10 link-local.
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
+  }
+  const parts = host.split('.')
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return false
+  const octets = parts.map(Number)
+  if (octets.some((octet) => octet > 255)) return false
+  const [a, b] = octets as [number, number, number, number]
+  return (
+    a === 10 ||
+    a === 127 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  )
+}
 export function normalizeAddress(input: string): string {
   const value = input.trim()
   const url = new URL(value.includes('://') ? value : `http://${value}`)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('请输入电脑 IP、主机名或完整 HTTP(S) 地址，不要包含路径或凭据')
+  if (url.protocol === 'http:' && !isPrivateHost(url.hostname)) throw new Error('连接局域网以外的电脑必须使用 https:// 地址')
   // URL removes the default :80 port. Preserve that explicit choice rather
   // than silently connecting to Orchester's default on a different port.
   const explicitPort = /^(?:\[[^\]]+\]|[^:/?#]+):\d+\/?$/.test(value)

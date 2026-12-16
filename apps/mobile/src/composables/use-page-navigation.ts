@@ -19,6 +19,16 @@ function randomOwner(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+// A WebView reload can restore a picker marker from the previous page that no
+// component owns anymore. Never carry it into the freshly mounted app's state.
+function withoutPicker(state: unknown): unknown {
+  if (!state || typeof state !== "object" || !("orchesterPicker" in state))
+    return state;
+  const rest = { ...(state as Record<string, unknown>) };
+  delete rest.orchesterPicker;
+  return rest;
+}
+
 export function usePageNavigation() {
   const tab = ref<Tab>("dashboard");
   const screen = ref<Screen>("dashboard");
@@ -120,7 +130,7 @@ export function usePageNavigation() {
     window.orchesterHandleBack = nativeBack;
     await previousCleanup;
     if (disposed) return;
-    originalState = window.history.state;
+    originalState = withoutPicker(window.history.state);
     ready = true;
     window.history.replaceState(rootState(tab.value), "");
     window.addEventListener("popstate", onHistoryBack);

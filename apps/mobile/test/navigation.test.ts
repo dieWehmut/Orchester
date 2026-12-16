@@ -5,7 +5,7 @@ import { credentials } from "../src/credentials";
 import type { TerminalSession } from "../src/terminal";
 let MobileApp: typeof import("../src/App.vue").default;
 
-const address = "http://navigation-fixture:7337";
+const address = "http://192.168.1.50:7337";
 const project = { id: "web", name: "Web", path: "/work/web" };
 const run = { id: "run-1", project_id: project.id, agent: "codex", prompt: "Navigation fixture", state: "completed" };
 let apps: App[];
@@ -532,4 +532,32 @@ it("opening a child in the microtask that completes tab navigation still creates
   await nativeBack();
   expect(title()).toBe("设置");
   expect(index).toBe(0);
+});
+
+it("strips a stale picker marker restored by a WebView reload on mount", async () => {
+  entries.splice(0, entries.length, {
+    external: "preserved",
+    orchesterPicker: "picker-before-reload",
+  });
+  index = 0;
+  await mount();
+  expect(window.history.state).toEqual({
+    external: "preserved",
+    orchesterPage: expect.objectContaining({
+      tab: "dashboard",
+      screen: "dashboard",
+    }),
+  });
+  expect(
+    (window.history.state as Record<string, unknown>).orchesterPicker,
+  ).toBeUndefined();
+  expect(window.history.back).not.toHaveBeenCalled();
+  await click("设置", ".bottom-navigation button");
+  expect(title()).toBe("设置");
+  await click("主题", ".list-row");
+  expect(title()).toBe("主题");
+  await nativeBack();
+  expect(title()).toBe("设置");
+  expect(index).toBe(0);
+  expect(exits).toBe(0);
 });

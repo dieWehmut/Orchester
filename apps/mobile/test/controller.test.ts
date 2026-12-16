@@ -147,7 +147,7 @@ it("keeps a new device pairing code when an old credential write finishes", asyn
   const first = control.connect();
   await vi.waitFor(() => expect(credentials.set).toHaveBeenCalled());
   vi.mocked(credentials.get).mockReturnValueOnce(read.promise);
-  control.address.value = "second";
+  control.address.value = "192.168.1.2";
   control.code.value = "second-code";
   const second = control.connect();
   save.resolve();
@@ -155,14 +155,14 @@ it("keeps a new device pairing code when an old credential write finishes", asyn
   expect(control.code.value).toBe("second-code");
   read.resolve({ value: "saved" });
   await second;
-  expect(control.connected.value).toBe("http://second:7337");
+  expect(control.connected.value).toBe("http://192.168.1.2:7337");
 });
 it("keeps the new device retry key when an old submission succeeds", async () => {
   const old = deferred<unknown>();
   request.mockReturnValueOnce(old.promise);
   control.prompt.value = "old task";
   const first = control.submit();
-  control.address.value = "second";
+  control.address.value = "192.168.1.2";
   await control.connect();
   control.prompt.value = "new task";
   request.mockRejectedValueOnce(new Error("lost response"));
@@ -178,7 +178,7 @@ it("drops output received from the previous computer", async () => {
   const old = deferred<unknown>();
   request.mockReturnValueOnce(old.promise);
   const opening = control.open(run);
-  control.address.value = "second";
+  control.address.value = "192.168.1.2";
   await control.connect();
   old.resolve({
     events: [{ seq: 1, event: "old computer" }],
@@ -208,8 +208,8 @@ it("cleans pending polling when the scope is disposed", async () => {
 it("targets the selected saved computer when its browser credential is missing", async () => {
   vi.mocked(credentials.get).mockResolvedValueOnce({ value: null });
   control.code.value = "code-for-previous-computer";
-  await control.connect({ address: "http://second:7337", name: "second computer" });
-  expect(control.address.value).toBe("http://second:7337");
+  await control.connect({ address: "http://192.168.1.2:7337", name: "second computer" });
+  expect(control.address.value).toBe("http://192.168.1.2:7337");
   expect(control.code.value).toBe("");
   expect(control.connected.value).toBe("");
   expect(control.error.value).toContain("配对码");
@@ -377,7 +377,7 @@ it("does not refresh the new computer after an old project creation finishes", a
   const old = deferred<unknown>();
   request.mockReturnValueOnce(old.promise);
   const result = expect(control.addProject("/old")).rejects.toThrow("连接已切换");
-  await control.connect({ address: "http://second:7337", name: "second computer" });
+  await control.connect({ address: "http://192.168.1.2:7337", name: "second computer" });
   const calls = request.mock.calls.length;
   old.resolve({ id: "old-project", name: "old", path: "/old" });
   await result;
@@ -392,7 +392,7 @@ it("does not return an old project when reconnecting during its catalog refresh"
     .mockReturnValueOnce(catalog.promise);
   const result = expect(control.addProject("/old")).rejects.toThrow("连接已切换");
   await vi.waitFor(() => expect(request).toHaveBeenCalledWith("/projects", "GET", undefined));
-  await control.connect({ address: "http://second:7337", name: "second computer" });
+  await control.connect({ address: "http://192.168.1.2:7337", name: "second computer" });
   catalog.resolve({ projects: [{ id: "old-project", name: "old", path: "/old" }] });
   await result;
   expect(control.projects.value).toEqual([]);
@@ -420,4 +420,30 @@ it("keeps the catalog refreshed after adding a project when an older refresh fin
   older.resolve({ projects: [] });
   await refreshing;
   expect(control.projects.value).toEqual([added]);
+});
+
+it("keeps user busy state and errors isolated from background work", async () => {
+  const pending = deferred<unknown>();
+  request.mockReturnValueOnce(pending.promise);
+  control.prompt.value = "slow task";
+  const submitting = control.submit();
+  expect(control.busy.value).toBe(true);
+  request.mockRejectedValueOnce(new Error("background unavailable"));
+  await control.background(() => control.refresh());
+  expect(control.backgroundError.value).toBe("background unavailable");
+  expect(control.busy.value).toBe(true);
+  expect(control.error.value).toBe("");
+  pending.reject(new Error("submit failed"));
+  await submitting;
+  expect(control.busy.value).toBe(false);
+  expect(control.error.value).toBe("submit failed");
+  request.mockRejectedValueOnce(new Error("background still unavailable"));
+  await control.background(() => control.refresh());
+  expect(control.backgroundError.value).toBe("background still unavailable");
+  expect(control.error.value).toBe("submit failed");
+  request.mockResolvedValueOnce({ runs: [run] });
+  await control.background(() => control.refresh());
+  expect(control.backgroundError.value).toBe("");
+  expect(control.error.value).toBe("submit failed");
+  expect(control.busy.value).toBe(false);
 });

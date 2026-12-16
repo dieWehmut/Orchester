@@ -30,6 +30,7 @@ export function useRemoteControl() {
     code = ref(""),
     name = ref("我的手机"),
     actionError = ref(""),
+    backgroundError = ref(""),
     pollError = ref(""),
     busy = ref(false),
     connected = ref("");
@@ -70,6 +71,7 @@ export function useRemoteControl() {
     connection = 0,
     historyRequest = 0,
     operation = 0,
+    backgroundOperation = 0,
     timer: ReturnType<typeof setTimeout> | undefined;
   let pending: {
     signature: string;
@@ -95,6 +97,15 @@ export function useRemoteControl() {
       localStorage.setItem("orchester.devices", JSON.stringify(devices.value));
     } catch {}
   }
+  function failureMessage(e: unknown) {
+    return e instanceof Error ? e.message : "连接失败，请检查网络";
+  }
+  function applyFailure(e: unknown) {
+    if (e instanceof RemoteError && e.status === 401)
+      connectionStatus.value = "needs_pairing";
+    else if (connectionStatus.value === "connecting")
+      connectionStatus.value = "disconnected";
+  }
   async function action(work: () => Promise<void>) {
     const id = ++operation;
     busy.value = true;
@@ -103,15 +114,25 @@ export function useRemoteControl() {
       await work();
     } catch (e) {
       if (id === operation) {
-        actionError.value =
-          e instanceof Error ? e.message : "连接失败，请检查网络";
-        if (e instanceof RemoteError && e.status === 401)
-          connectionStatus.value = "needs_pairing";
-        else if (connectionStatus.value === "connecting")
-          connectionStatus.value = "disconnected";
+        actionError.value = failureMessage(e);
+        applyFailure(e);
       }
     } finally {
       if (id === operation) busy.value = false;
+    }
+  }
+  // Heartbeats and other background synchronization must never touch user
+  // action state, busy, actionError or the user operation counter.
+  async function background(work: () => Promise<void>) {
+    const id = ++backgroundOperation;
+    backgroundError.value = "";
+    try {
+      await work();
+    } catch (e) {
+      if (id !== backgroundOperation) return;
+      if (e instanceof Error && e.message === "连接已切换，请重试") return;
+      backgroundError.value = failureMessage(e);
+      applyFailure(e);
     }
   }
   function clearSelected() {
@@ -144,11 +165,11 @@ export function useRemoteControl() {
     client = null;
     resume.value = "";
   }
-  async function connect(device?: Device) {
-    await action(async () => {
-      reset();
-      const version = connection,
-        host = normalizeAddress(device?.address ?? address.value);
+  async function performConnect(device?: Device) {
+    reset();
+    const version = connection;
+    try {
+      const host = normalizeAddress(device?.address ?? address.value);
       // A failed saved-device reconnect must still leave the pairing form
       // pointing at that computer, never at the previously connected one.
       address.value = host;
@@ -198,7 +219,14 @@ export function useRemoteControl() {
       devices.value = devices.value.filter((d) => d.address !== host);
       persist(undefined, { address: host, name: info.name });
       await refresh();
-    });
+    } catch (e) {
+      if (version !== connection) return;
+      throw e;
+    }
+  }
+  async function connect(device?: Device, inBackground = false) {
+    if (inBackground) await background(() => performConnect(device));
+    else await action(() => performConnect(device));
   }
   async function refresh() {
     const current = client;
@@ -414,32 +442,34 @@ export function useRemoteControl() {
     assertConnection(current, version);
     if (revision === projectCatalogRequest) projects.value = catalog.projects;
   }
-  async function selectProject(target: Project) {
-    await action(async () => {
-      const current = client,
-        revision = ++projectRevision;
-      if (!current) throw new Error("请先连接电脑");
-      historyRequest++;
-      clearSelected();
-      projectScoped = true;
-      project.value = target;
-      resume.value = "";
-      attachments.value = [];
-      runs.value = [];
-      agents.value = [];
-      agent.value = "";
-      const list = await current.request<{
-        agents: {
-          name: string;
-          available: boolean;
-          supports_resume: boolean;
-        }[];
-      }>(`/agents?project_id=${encodeURIComponent(target.id)}`);
-      if (current !== client || revision !== projectRevision) return;
-      agents.value = list.agents;
-      agent.value = list.agents.find((a) => a.available)?.name ?? "";
-      await refresh();
-    });
+  async function performSelectProject(target: Project) {
+    const current = client,
+      revision = ++projectRevision;
+    if (!current) throw new Error("请先连接电脑");
+    historyRequest++;
+    clearSelected();
+    projectScoped = true;
+    project.value = target;
+    resume.value = "";
+    attachments.value = [];
+    runs.value = [];
+    agents.value = [];
+    agent.value = "";
+    const list = await current.request<{
+      agents: {
+        name: string;
+        available: boolean;
+        supports_resume: boolean;
+      }[];
+    }>(`/agents?project_id=${encodeURIComponent(target.id)}`);
+    if (current !== client || revision !== projectRevision) return;
+    agents.value = list.agents;
+    agent.value = list.agents.find((a) => a.available)?.name ?? "";
+    await refresh();
+  }
+  async function selectProject(target: Project, inBackground = false) {
+    if (inBackground) await background(() => performSelectProject(target));
+    else await action(() => performSelectProject(target));
   }
   async function listAgents(projectId: string) {
     const current = client,
@@ -494,6 +524,7 @@ export function useRemoteControl() {
   onScopeDispose(() => {
     reset();
     operation++;
+    backgroundOperation++;
   });
   return {
     agentSnapshot,
@@ -514,6 +545,7 @@ export function useRemoteControl() {
     code,
     name,
     error,
+    backgroundError,
     busy,
     connected,
     connectionStatus,
@@ -525,6 +557,7 @@ export function useRemoteControl() {
     events,
     resume,
     action,
+    background,
     connect,
     refresh,
     open,

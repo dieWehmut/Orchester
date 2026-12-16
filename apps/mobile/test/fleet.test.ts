@@ -233,8 +233,8 @@ afterEach(() => {
 });
 
 it("keeps host, project, agent, draft and output independent across panels", async () => {
-  const alpha = hostFixture("http://alpha:7337", "Alpha");
-  const beta = hostFixture("http://beta:7337", "Beta");
+  const alpha = hostFixture("http://192.168.1.10:7337", "Alpha");
+  const beta = hostFixture("http://192.168.1.11:7337", "Beta");
   const { fleet } = mountFleet();
   const [a, b] = await Promise.all([
     fleet.connectSaved({ address: alpha.address, name: alpha.name }),
@@ -332,7 +332,7 @@ it("keeps host, project, agent, draft and output independent across panels", asy
 });
 
 it("stops only a closed panel's polling without cancelling remote tasks", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   host.runs = host.runs.map((run) => ({ ...run, state: "running" }));
   const instance = mountFleet();
   const connected = (await instance.fleet.connectSaved({
@@ -383,8 +383,8 @@ it("stops only a closed panel's polling without cancelling remote tasks", async 
 });
 
 it("merges device saves across controllers and does not revive a forgotten host", async () => {
-  const alpha = hostFixture("http://alpha:7337", "Alpha");
-  const beta = hostFixture("http://beta:7337", "Beta");
+  const alpha = hostFixture("http://192.168.1.10:7337", "Alpha");
+  const beta = hostFixture("http://192.168.1.11:7337", "Beta");
   const { fleet } = mountFleet();
   const [a, b] = await Promise.all([
     fleet.connectSaved({ address: alpha.address, name: alpha.name }),
@@ -409,8 +409,8 @@ it("merges device saves across controllers and does not revive a forgotten host"
 });
 
 it("restores panel metadata against fresh host history while preserving offline preferences", async () => {
-  const alpha = hostFixture("http://alpha:7337", "Alpha");
-  const beta = hostFixture("http://beta:7337", "Beta");
+  const alpha = hostFixture("http://192.168.1.10:7337", "Alpha");
+  const beta = hostFixture("http://192.168.1.11:7337", "Beta");
   beta.offline = true;
   storage.set(
     "orchester.devices",
@@ -488,7 +488,7 @@ it("restores panel metadata against fresh host history while preserving offline 
 });
 
 it("discards an opening panel's delayed output and metadata after it is closed", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved({
     address: host.address,
@@ -516,7 +516,7 @@ it("discards an opening panel's delayed output and metadata after it is closed",
 });
 
 it("reconnects a saved host after an offline cold start and restores its panels", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   host.offline = true;
   storage.set("orchester.devices", JSON.stringify([{ address: host.address, name: host.name }]));
   storage.set("orchester.panels", JSON.stringify([
@@ -537,7 +537,7 @@ it("reconnects a saved host after an offline cold start and restores its panels"
 });
 
 it("retries an existing panel that failed to connect without replacing its draft", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   host.offline = true;
@@ -555,7 +555,7 @@ it("retries an existing panel that failed to connect without replacing its draft
 });
 
 it("allows immediate reopen while an old closed panel request is still pending", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   let releaseFirst!: () => void;
@@ -584,7 +584,7 @@ it("allows immediate reopen while an old closed panel request is still pending",
 });
 
 it("never falls back to another project when re-pairing a deleted panel project", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   const panel = (await fleet.openPanel(connected, host.projects[1]!, "claude"))!;
@@ -604,7 +604,7 @@ it("never falls back to another project when re-pairing a deleted panel project"
 });
 
 it("does not automatically retry a saved host that needs fresh pairing", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   storage.set("orchester.devices", JSON.stringify([{ address: host.address, name: host.name }]));
   tokens.set(`orchester.token:${host.address}`, "expired-token");
   const { fleet } = mountFleet();
@@ -616,7 +616,7 @@ it("does not automatically retry a saved host that needs fresh pairing", async (
 });
 
 it("recovers an initially failed panel during a healthy host's next heartbeat", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   host.offline = true;
@@ -632,7 +632,7 @@ it("recovers an initially failed panel during a healthy host's next heartbeat", 
 });
 
 it("does not reopen a panel closed while another panel is being re-paired", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   const first = (await fleet.openPanel(connected, host.projects[0]!, "codex"))!;
@@ -656,7 +656,7 @@ it("does not reopen a panel closed while another panel is being re-paired", asyn
 });
 
 it("does not restore a failed panel closed during another panel's recovery", async () => {
-  const host = hostFixture("http://alpha:7337", "Alpha");
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
   const { fleet } = mountFleet();
   const connected = (await fleet.connectSaved(host))!;
   host.offline = true;
@@ -677,4 +677,25 @@ it("does not restore a failed panel closed during another panel's recovery", asy
     { hostAddress: host.address, projectId: "shared project", agent: "codex" },
   ]);
   expect(closing.scope.active).toBe(false);
+});
+
+it("heartbeat never clobbers a user action's busy flag or error", async () => {
+  const host = hostFixture("http://192.168.1.10:7337", "Alpha");
+  const { fleet } = mountFleet();
+  const connected = (await fleet.connectSaved(host))!;
+  await connected.control.action(() => Promise.reject(new Error("user failure")));
+  expect(connected.control.error.value).toBe("user failure");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(connected.control.error.value).toBe("user failure");
+  expect(connected.control.busy.value).toBe(false);
+  let release!: () => void;
+  const action = connected.control.action(() => new Promise<void>((resolve) => {
+    release = resolve;
+  }));
+  expect(connected.control.busy.value).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(connected.control.busy.value).toBe(true);
+  release();
+  await action;
+  expect(connected.control.busy.value).toBe(false);
 });

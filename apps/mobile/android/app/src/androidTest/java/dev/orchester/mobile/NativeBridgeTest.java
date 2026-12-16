@@ -38,9 +38,9 @@ public class NativeBridgeTest {
             awaitBridge(app);
             clickButton(app, NAV_BUTTON_SELECTOR, "设置");
             awaitHeading(app, "设置");
-            for (String page : new String[] {"选择你的配色", "电脑设备", "关于 Orchester"}) {
+            for (String page : new String[] {"选择你的配色", "电脑配对", "关于 Orchester"}) {
                 clickButton(app, ".list-row", page);
-                awaitHeading(app, page.equals("选择你的配色") ? "主题" : page.equals("电脑设备") ? page : "关于");
+                awaitHeading(app, page.equals("选择你的配色") ? "主题" : page.equals("电脑配对") ? page : "关于");
                 onActivity(app,
                     activity -> activity.getOnBackPressedDispatcher().onBackPressed(),
                     "pressing Android back from " + page);

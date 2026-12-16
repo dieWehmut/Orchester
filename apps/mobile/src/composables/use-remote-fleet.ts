@@ -115,7 +115,7 @@ export function useRemoteFleet() {
     remembered = remembered.slice(-12);
     persist();
   }
-  async function restore(host: RemoteHost) {
+  async function restore(host: RemoteHost, inBackground = false) {
     if (host.control.connectionStatus.value !== "connected") return;
     const targets = new Map(
       [...remembered, ...panels.value.map((panel) => ({
@@ -139,13 +139,15 @@ export function useRemoteFleet() {
         panel.projectId === item.projectId && panel.agent === item.agent,
       );
       if (!wanted || existing?.control.connected.value) continue;
+      // A user action owns the panel until it finishes; retry on the next beat.
+      if (inBackground && existing?.control.busy.value) continue;
       const project = host.control.projects.value.find(
         (p) => p.id === item.projectId,
       );
-      if (project) await openPanel(host, project, item.agent);
+      if (project) await openPanel(host, project, item.agent, inBackground);
     }
   }
-  function connectSaved(device: SavedDevice): Promise<RemoteHost | null> {
+  function connectSaved(device: SavedDevice, inBackground = false): Promise<RemoteHost | null> {
     if (disposed) return Promise.resolve(null);
     let address: string;
     try {
@@ -163,12 +165,19 @@ export function useRemoteFleet() {
         hosts.value = [...hosts.value, host];
       }
       if (host.control.connectionStatus.value === "connected") {
-        await host.control.action(host.control.refresh);
-        await host.control.refreshAgentStatus();
-        await restore(host);
+        if (inBackground) {
+          await host.control.background(() => host.control.refresh());
+          await host.control.refreshAgentStatus();
+          await restore(host, true);
+          host.syncError = host.control.backgroundError.value;
+        } else {
+          await host.control.action(host.control.refresh);
+          await host.control.refreshAgentStatus();
+          await restore(host);
+        }
         return host;
       }
-      await host.control.connect({ address, name: device.name });
+      await host.control.connect({ address, name: device.name }, inBackground);
       if (disposed || !hosts.value.includes(host)) return null;
       host.name =
         host.control.devices.value.find((d) => d.address === address)?.name ||
@@ -176,8 +185,9 @@ export function useRemoteFleet() {
       hosts.value = [...hosts.value];
       if (String(host.control.connectionStatus.value) === "connected") {
         await host.control.refreshAgentStatus();
-        await restore(host);
+        await restore(host, inBackground);
       }
+      if (inBackground) host.syncError = host.control.backgroundError.value;
       return host;
     })().finally(() => connecting.delete(address));
     connecting.set(address, work);
@@ -222,14 +232,16 @@ export function useRemoteFleet() {
     host: RemoteHost,
     project: Project,
     agent: string,
+    inBackground = false,
   ): Promise<AgentPanel | null> {
-    return startPanel(host, project, agent);
+    return startPanel(host, project, agent, false, inBackground);
   }
   function startPanel(
     host: RemoteHost,
     project: Project,
     agent: string,
     reconnect = false,
+    inBackground = false,
   ): Promise<AgentPanel | null> {
     if (disposed || !hosts.value.includes(host)) return Promise.resolve(null);
     const id = JSON.stringify([host.address, project.id, agent]),
@@ -259,7 +271,7 @@ export function useRemoteFleet() {
       !disposed && hosts.value.includes(host) &&
       panels.value.includes(panel) && opening.get(id) === work;
     const work: Promise<AgentPanel | null> = (async () => {
-      await panel.control.connect({ address: host.address, name: host.name });
+      await panel.control.connect({ address: host.address, name: host.name }, inBackground);
       if (!active()) return null;
       panel.control.agent.value = "";
       if (panel.control.connectionStatus.value !== "connected") return panel;
@@ -270,7 +282,7 @@ export function useRemoteFleet() {
         error.value = "该项目已不可用，请重新选择项目";
         return panel;
       }
-      await panel.control.selectProject(target);
+      await panel.control.selectProject(target, inBackground);
       if (!active()) return null;
       panel.control.agent.value = "";
       const available = panel.control.agents.value.find(
@@ -337,19 +349,25 @@ export function useRemoteFleet() {
           )
           .map(async (host) => {
             if (!host.control.connected.value) {
-              await connectSaved(host);
-              host.syncError = host.control.error.value;
+              // Never reset a pairing or reconnect attempt the user is driving.
+              if (
+                host.control.busy.value ||
+                host.control.connectionStatus.value === "connecting"
+              )
+                return;
+              await connectSaved(host, true);
+              host.syncError = host.control.backgroundError.value;
               return;
             }
-            await host.control.action(async () => {
+            await host.control.background(async () => {
               await Promise.all([
                 host.control.refresh(),
                 host.control.refreshProjects(),
               ]);
             });
             await host.control.refreshAgentStatus();
-            await restore(host);
-            host.syncError = host.control.error.value;
+            await restore(host, true);
+            host.syncError = host.control.backgroundError.value;
           }),
       );
       if (!disposed) hosts.value = [...hosts.value];
@@ -364,7 +382,7 @@ export function useRemoteFleet() {
       Array.from({ length: Math.min(4, queue.length) }, async () => {
         while (!disposed && index < queue.length) {
           const device = queue[index++];
-          if (device) await connectSaved(device);
+          if (device) await connectSaved(device, true);
         }
       }),
     );
