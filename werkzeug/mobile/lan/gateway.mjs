@@ -174,7 +174,7 @@ export function forward(req,session,app,links,head) {
     else session.writeHead(code,{'Cache-Control':'no-store',Connection:'close'}).end();
   };
   if(!ws && (req.url==='/pairing'||req.url.startsWith('/pairing?')||req.url.startsWith('/pairing/'))) {
-    return servePanel(req,session,app,links,online.has(app)).catch(()=>fail(500));
+    return servePanel(req,session,app,links,online.has(app)).catch(()=>fail(500)).finally(()=>refresh(app));
   }
   if(!ws && status(req,app,links)===0) {
     const body=statusPage(app,req.socket.localAddress,online.has(app),req.socket.remoteAddress==='127.0.0.1');
