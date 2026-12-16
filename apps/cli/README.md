@@ -19,14 +19,18 @@ belong in `model_providers`; a configured `api_key` enables Bearer
 authentication by default. Keep literal keys only in a protected user file.
 
 Launch `orchester` without arguments for the interactive terminal. `/model`
-opens **Model** and **Reasoning level** as separate choices. Use Up/Down and
-Enter to choose, and Escape to return to the previous menu. Each picker starts
-on the current selection, including in a narrow terminal.
+opens **Model options** with **Model**, **Reasoning level**, **Provider** and
+**Provider settings** (add providers and manage their models) as separate
+choices. Use Up/Down and Enter to choose, and Escape to return to the previous
+menu. Each picker starts on the current selection, including in a narrow
+terminal.
 
 Changing the model keeps the current reasoning level; changing reasoning keeps
 the model or profile. The menu includes Minimal through Max and Ultra, plus any
 custom value already configured. Support for these values depends on the
 provider. Choices apply to subsequent turns in the current session and leave the
 configuration file unchanged. `/model <profile>` still opens a profile directly.
+Provider settings let you add providers, edit their models and open **Manage
+models** for the selected provider without leaving the session.
 
 Repository: <https://github.com/dieWehmut/Orchester>

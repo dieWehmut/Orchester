@@ -64,13 +64,14 @@ orchester exec -m my-model -c model_reasoning_effort=high "检查错误处理"
 
 ```powershell
 orchester review --uncommitted
+orchester review --uncommitted --title "兼容性检查"
 orchester review --base main "重点检查兼容性"
-orchester exec review --commit HEAD --json -o review.txt
+orchester exec review --commit HEAD --title "提交审查" --json -o review.txt
 orchester completion powershell
 orchester update --check
 ```
 
-审查命令向已配置的模型提交 Git 补丁，在只读权限下运行。默认包括已跟踪文件的暂存和未暂存修改以及未跟踪的路径列表。单轮输入上限为 32 KiB。命令补全支持 bash、elvish、fish、powershell 和 zsh。补全命令仅输出脚本，不修改 shell 配置。
+审查命令向已配置的模型提交 Git 补丁，在只读权限下运行。默认包括已跟踪文件的暂存和未暂存修改以及未跟踪的路径列表。`--title` 设置审查输出的首行标题，省略时使用默认标题。单轮输入上限为 32 KiB。命令补全支持 bash、elvish、fish、powershell 和 zsh。补全命令仅输出脚本，不修改 shell 配置。
 
 ## 原有代理与兼容性
 
