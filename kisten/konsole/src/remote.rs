@@ -39,6 +39,9 @@ pub async fn serve(args: RemoteArgs, json_output: bool) -> io::Result<()> {
         workspace.clone(),
         args.allow_root,
     )?;
+    remote.set_event_sink(move |value| {
+        let _ = emit(json_output, value);
+    });
     if args.no_pairing {
         remote.disable_pairing();
     }

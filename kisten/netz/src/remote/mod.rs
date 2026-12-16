@@ -47,6 +47,7 @@ struct Inner {
     stopping: AtomicBool,
     _lease: std::fs::File,
     auth: Mutex<Auth>,
+    event_sink: Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>,
     runs: Mutex<HashMap<String, Run>>,
     terminals: terminal::Terminals,
 }
@@ -210,6 +211,7 @@ impl RemoteControl {
             stopping: AtomicBool::new(false),
             _lease: lease,
             auth: Mutex::new(auth),
+            event_sink: Mutex::new(None),
             runs: Mutex::new(runs),
             terminals: terminal::Terminals::default(),
         })))
@@ -239,6 +241,18 @@ impl RemoteControl {
     }
     pub fn disable_pairing(&self) {
         self.0.auth.lock().unwrap().expires = 0;
+    }
+    pub fn set_event_sink<F>(&self, sink: F)
+    where
+        F: Fn(Value) + Send + Sync + 'static,
+    {
+        *self.0.event_sink.lock().unwrap() = Some(Arc::new(sink));
+    }
+    fn emit_event(&self, value: Value) {
+        let sink = self.0.event_sink.lock().unwrap().clone();
+        if let Some(sink) = sink {
+            sink(value);
+        }
     }
     pub fn devices(&self) -> Vec<RemoteDevice> {
         self.0

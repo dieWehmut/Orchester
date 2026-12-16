@@ -1,6 +1,6 @@
 // Dedicated LAN entry point for the four authenticated mobile services.
 // No desktop administration, pairing management, provider or model ports.
-import { servePanel,consumePairing } from './pairing.mjs';
+import { servePanel,consumePairing,consumeShownPairing } from './pairing.mjs';
 import { createServer, request } from 'node:http';
 import { networkInterfaces, hostname } from 'node:os';
 import { isIPv4 } from 'node:net';
@@ -215,12 +215,16 @@ export function forward(req,session,app,links,head) {
   const pairing=req.method==='POST' && req.url.split('?')[0]===spec.prefix+'pair';
   const pairRequest=pairing?capture(4096):null;
   if(pairing)req.on('data',chunk=>pairRequest.push(chunk));
-  let connected=false;
+  let connected=false, replyStream=null;
   const pipe=request({hostname:'127.0.0.1',port:spec.target,path:req.url,method:req.method,headers,
      agent:false,timeout:90000},res=>{
     if(ws){res.resume();return fail(502)}
     const replyPair=pairing && res.statusCode>=200 && res.statusCode<300;
-    if(replyPair)consumePairing(app);
+    if(replyPair){
+      let code;
+      try{code=JSON.parse(pairRequest.text())?.code}catch{}
+      consumeShownPairing(app,code);
+    }
     const replyBody=replyPair?capture(65536):null;
     if(replyBody){
       res.on('data',chunk=>replyBody.push(chunk));
@@ -230,10 +234,11 @@ export function forward(req,session,app,links,head) {
         let code,info;
         try{code=JSON.parse(pairRequest.text())?.code}catch{}
         try{info=JSON.parse(replyBody.text())}catch{}
-        consumePairing(app,code,info?.invitationExpiresAt ?? info?.expires_at);
+        if(info?.invitation_expires_at!=null)consumePairing(app,code,info.invitation_expires_at);
       };
       res.on('end',remember);res.on('close',remember);
     }
+    replyStream=res;
     const reply={'cache-control':'no-store','x-content-type-options':'nosniff'};
     for(const h of ['content-length','content-type','retry-after','content-encoding']) if(res.headers[h])reply[h]=res.headers[h];
     session.writeHead(res.statusCode,reply);
@@ -242,7 +247,15 @@ export function forward(req,session,app,links,head) {
   });
   pipe.on('timeout',()=>pipe.destroy()).on('error',()=>{if(!connected)fail(502)});
   req.on('error',()=>pipe.destroy());
-  session.on('error',()=>pipe.destroy()).on('close',()=>{if(!connected)pipe.destroy()});
+  const detach=()=>{
+    if(connected)return;
+    if(replyStream){
+      // A phone may disconnect right after receiving headers. Keep draining
+      // the backend reply so a completed handshake is still observed.
+      replyStream.unpipe(session);replyStream.resume();
+    }else pipe.destroy();
+  };
+  session.on('error',()=>{if(connected)pipe.destroy();else detach();}).on('close',detach);
   if(ws)pipe.on('upgrade',(response,peer,rest)=>{
     connected=true;
     const lines=['HTTP/1.1 101 Switching Protocols','Connection: Upgrade','Upgrade: websocket'];

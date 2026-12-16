@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import qrcode from 'qrcode-generator';
 
 const ports = new Map(Object.entries({Orchester:7337, Entwurf:48124, Sandkasten:18082, Selbstlauf:48921}));
-const secrets = new Map(), used = new Set(), records = new Map(), pending = new Set();
+const secrets = new Map(), used = new Set(), records = new Map(), shown = new Map(), pending = new Set();
 const template = readFileSync(new URL('pairing.html', import.meta.url), 'utf8');
 
 // Used invitations survive gateway restarts as SHA-256 digests of
@@ -107,6 +107,21 @@ export function consumePairing(app, code, expiresAt) {
   records.set(app, digest);
   saveUsedRecords();
 }
+// Persist the digest of the invitation most recently shown to the user.
+// Called synchronously as soon as a 2xx pair reply starts, so losing the
+// reply body cannot make a restarted gateway serve the same code again.
+export function consumeShownPairing(app, code) {
+  if (!ports.has(app) || app === 'Sandkasten') return;
+  used.add(app);
+  const last = shown.get(app);
+  if (!last) return;
+  if (typeof code === 'string' && code.trim().toLowerCase() !== last.code) return;
+  shown.delete(app);
+  const digest = invitationDigest(app, last.code, last.expiresAt);
+  if (!digest) return;
+  records.set(app, digest);
+  saveUsedRecords();
+}
 export function nativePanel(req) {
   // Browsers cannot send this header cross-origin without preflight.
   // Browser traffic, including same-site frames, must use a panel session.
@@ -156,8 +171,11 @@ export async function servePanel(req,res,app,links,online,readPanel=worker) {
   if(!renew && used.has(app))return reply(410,{error:'used'});
   try{
     pending.add(app);
+    shown.delete(app);
     const info=await readPanel(app,renew);
     if(app==='Entwurf' && info.restartRequired===true)return reply(409,{error:'legacy_host'});
+    if(info.used)return reply(410,{error:'used'});
+    if(info.closed)return reply(410,{error:'closed'});
     const now=Date.now();
     if(info.expired||info.expiresAt<=now)return reply(410,{error:'expired'});
     const payload=buildPayload(app,ip,info.code,info.expiresAt,now);
@@ -170,6 +188,7 @@ export async function servePanel(req,res,app,links,online,readPanel=worker) {
     const n=qr.getModuleCount(),cells=[];
     for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(qr.isDark(i,j))cells.push(i*n+j);
     if(renew){used.delete(app);if(records.delete(app))saveUsedRecords();}
+    shown.set(app,{code:payload.code,expiresAt:payload.expiresAt});
     return reply(200,{code:payload.code,expiresAt:payload.expiresAt,n,cells});
   }catch{return reply(503,{error:'offline'})}
   finally{pending.delete(app)}

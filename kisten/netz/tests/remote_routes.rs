@@ -16,13 +16,13 @@ fn remote(root: &std::path::Path) -> RemoteControl {
     )
     .unwrap()
 }
-async fn request(
+async fn request_full(
     s: &RemoteControl,
     method: &str,
     path: &str,
     token: &str,
     body: Value,
-) -> (StatusCode, Value) {
+) -> (StatusCode, axum::http::HeaderMap, Value) {
     let mut r = Request::builder()
         .method(method)
         .uri(path)
@@ -36,11 +36,23 @@ async fn request(
         .await
         .unwrap();
     let status = result.status();
+    let headers = result.headers().clone();
     let bytes = to_bytes(result.into_body(), 2 * 1024 * 1024).await.unwrap();
     (
         status,
+        headers,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+async fn request(
+    s: &RemoteControl,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (status, _, body) = request_full(s, method, path, token, body).await;
+    (status, body)
 }
 async fn pair(s: &RemoteControl) -> String {
     let (status, v) = request(
@@ -76,7 +88,7 @@ async fn pairing_is_one_time_persists_and_can_be_revoked() {
         )
         .await
         .0,
-        StatusCode::TOO_MANY_REQUESTS
+        StatusCode::GONE
     );
     let host = request(&s, "GET", "/remote/v1/info", &token, Value::Null)
         .await
@@ -113,7 +125,7 @@ async fn pairing_is_one_time_persists_and_can_be_revoked() {
         )
         .await
         .0,
-        StatusCode::TOO_MANY_REQUESTS
+        StatusCode::GONE
     );
     s.rotate_pairing_code().unwrap();
     pair(&s).await;
@@ -225,6 +237,88 @@ async fn mock_stream_retry_and_restart_history() {
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn pair_reports_invitation_expiry_gone_markers_and_rate_limit_headers() {
+    let root = tempfile::tempdir().unwrap();
+    let s = remote(root.path());
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let sink = events.clone();
+    s.set_event_sink(move |value| sink.lock().unwrap().push(value));
+    let code = s.pairing_code();
+    let invitation_expires_at = s.pairing_expires_at();
+    let (status, headers, paired) = request_full(
+        &s,
+        "POST",
+        "/remote/v1/pair",
+        "",
+        json!({"code":code,"device_name":"Phone"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("retry-after").is_none());
+    assert_eq!(paired["token"].as_str().unwrap().len(), 64);
+    assert!(paired["device_id"].is_string());
+    assert!(paired["host_id"].is_string());
+    assert_eq!(paired["invitation_expires_at"], json!(invitation_expires_at));
+    assert!(paired["expires_at"].as_u64().unwrap() > invitation_expires_at + 86400 * 29);
+    let recorded = events.lock().unwrap().clone();
+    assert!(recorded.iter().any(|event| {
+        event["event"] == "pairing_used"
+            && event["pairing_code"] == code
+            && event["pairing_expires_at"] == json!(invitation_expires_at)
+    }));
+    let (status, headers, _) = request_full(
+        &s,
+        "POST",
+        "/remote/v1/pair",
+        "",
+        json!({"code":code,"device_name":"Second"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(headers.get("retry-after").is_none());
+    s.rotate_pairing_code().unwrap();
+    let closed_code = s.pairing_code();
+    s.disable_pairing();
+    let (status, headers, _) = request_full(
+        &s,
+        "POST",
+        "/remote/v1/pair",
+        "",
+        json!({"code":closed_code,"device_name":"Phone"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(headers.get("retry-after").is_none());
+    s.rotate_pairing_code().unwrap();
+    let fresh_code = s.pairing_code();
+    for _ in 0..10 {
+        let (status, _, _) = request_full(
+            &s,
+            "POST",
+            "/remote/v1/pair",
+            "",
+            json!({"code":"wrong","device_name":"Phone"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, _) = request_full(
+        &s,
+        "POST",
+        "/remote/v1/pair",
+        "",
+        json!({"code":fresh_code,"device_name":"Phone"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let retry_after = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    assert!(matches!(retry_after, Some(seconds) if seconds >= 1));
 }
 
 #[tokio::test]

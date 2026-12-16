@@ -111,12 +111,16 @@ async function reveal(renew=false){
     g.fillStyle='#111820';for(const i of cells)g.fillRect((4+i%n)*6,(4+Math.floor(i/n))*6,6,6);
     canvas.hidden=false;$('preview').querySelector('svg').style.display='none';$('preview').classList.add('open');
     $('hint').hidden=true;$('pin').textContent=code;$('pin').classList.toggle('token',token);
-    $('copy').hidden=false;$('view').textContent='隐藏';open=true;until=expiresAt;updateClock();
+    $('copy').hidden=false;$('view').textContent='隐藏';open=true;
+    // The QR payload keeps the stable backend invitation expiry; only the
+    // on-screen countdown is capped at five minutes.
+    until=Math.min(expiresAt,Date.now()+300000);updateClock();
   }catch(e){
     if(id!==round)return;
     const messages=new Map([
       ['expired','配对码已过期，请点「换一个码」。'],
       ['used','已有手机使用了这个码，请换一个码。'],
+      ['closed','配对已关闭，请点「换一个码」重新开启。'],
       ['legacy_host','旧版 Entwurf 手机服务需要重启才能换码。请更新电脑端手机服务，确认其他设备已完成操作后，在本机终端执行 bash hosts.sh refresh Entwurf。'],
       ['busy','正在读取配对信息，请稍后再试。'],
     ]);

@@ -177,6 +177,17 @@ async function panelWith(module,request,readPanel,online=false){
   return {status,body};
 }
 
+test('host-reported used or closed invitations are never re-served',async()=>{
+  for(const [data,error] of [[{used:true},'used'],[{closed:true},'closed']]){
+    const module=await freshPairing();
+    let status,body;
+    const response={writeHead(value){status=value},end(json){body=JSON.parse(json)}};
+    await module.servePanel(desktop('/pairing/show'),response,'Orchester',[{address:IP,wifi:true}],true,async()=>data);
+    assert.equal(status,410);
+    assert.deepEqual(body,{error});
+  }
+});
+
 test('a used invitation stays blocked after the pairing module state is rebuilt',async()=>{
   resetState();
   const first=await freshPairing();
@@ -267,8 +278,8 @@ test('gateway records only 2xx pair replies carrying the invitation expiry',asyn
   const http=await import('node:http');
   const {routes,forward}=await import('./gateway.mjs');
   resetState();
-  let reply={status:200,body:{token:'t',device_id:'d',invitationExpiresAt:EXP}};
-  let seen;
+  let reply={status:200,body:{token:'t',device_id:'d',expires_at:EXP/1000+86400*30,invitation_expires_at:EXP/1000}};
+  let seen, finishPair=null;
   const backend=http.createServer((req,res)=>{
     let body='';req.on('data',part=>body+=part);
     req.on('end',()=>{
@@ -276,7 +287,11 @@ test('gateway records only 2xx pair replies carrying the invitation expiry',asyn
       if(req.method==='POST' && req.url==='/remote/v1/pair'){
         seen=JSON.parse(body);
         res.writeHead(reply.status,{'content-type':'application/json'});
-        res.end(JSON.stringify(reply.body));
+        if(reply.headersOnly){
+          res.flushHeaders();
+          finishPair=new Promise(resolve=>res.on('finish',resolve));
+          setTimeout(()=>res.end(JSON.stringify(reply.body)),80);
+        }else res.end(JSON.stringify(reply.body));
         return;
       }
       res.writeHead(404);res.end();
@@ -323,9 +338,9 @@ test('gateway records only 2xx pair replies carrying the invitation expiry',asyn
     const rotated=await call('/remote/v1/pair','POST',JSON.stringify({code:NEW_CODE,device_name:'Phone'}));
     assert.equal(rotated.status,200);
     await pause();
-    assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),{version:1,used:{[digestOf('Orchester',NEW_CODE,EXP)]:'Orchester'}});
+    assert.equal(existsSync(stateFile),false);
     const afterRotate=await freshPairing();
-    assert.equal((await panelWith(afterRotate,desktop('/pairing/show'),fixed(NEW_CODE,EXP))).status,410);
+    assert.equal((await panelWith(afterRotate,desktop('/pairing/show'),fixed(NEW_CODE,EXP))).status,200);
 
     resetState();
     reply={status:401,body:{error:'invalid'}};
@@ -333,12 +348,43 @@ test('gateway records only 2xx pair replies carrying the invitation expiry',asyn
     await pause();
     assert.equal(existsSync(stateFile),false);
 
+    resetState();
     reply={status:200,body:{token:'t',device_id:'d'}};
     assert.equal((await call('/remote/v1/pair','POST',payload)).status,200);
     await pause();
     assert.equal(existsSync(stateFile),false);
     const compat=await freshPairing();
     assert.equal((await panelWith(compat,desktop('/pairing/show'),fixed(codes.Orchester))).status,200);
+
+    resetState();
+    // The last shown invitation is persisted synchronously before the 2xx
+    // reply is piped; dropping the phone after headers cannot lose it.
+    let shownStatus;
+    const shownResponse={writeHead(value){shownStatus=value},end(){}};
+    await servePanel(desktop('/pairing/renew'),shownResponse,'Orchester',[{address:IP,wifi:true}],true,async()=>({code:NEW_CODE,expiresAt:EXP}));
+    assert.equal(shownStatus,200);
+    reply={status:200,headersOnly:true,body:{token:'t',device_id:'d',expires_at:EXP/1000+86400*30}};
+    await new Promise((resolve,reject)=>{
+      const body=Buffer.from(JSON.stringify({code:NEW_CODE,device_name:'Phone'}));
+      const request=http.request({hostname:'127.0.0.1',port,path:'/remote/v1/pair',method:'POST',
+        headers:{host:'127.0.0.1:7337','content-length':body.length,'content-type':'application/json'}},res=>{
+        try{
+          const expected={version:1,used:{[digestOf('Orchester',NEW_CODE,EXP)]:'Orchester'}};
+          assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),expected);
+        }catch(error){reject(error);return}
+        res.destroy();
+        resolve();
+      });
+      request.on('error',()=>{});
+      request.end(body);
+    });
+    await Promise.race([finishPair,new Promise((_,reject)=>setTimeout(()=>reject(Error('reply was not drained')),1000))]);
+    await pause();
+    assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),{version:1,used:{[digestOf('Orchester',NEW_CODE,EXP)]:'Orchester'}});
+    const restartedShown=await freshPairing();
+    const blockedShown=await panelWith(restartedShown,desktop('/pairing/show'),fixed(NEW_CODE,EXP));
+    assert.equal(blockedShown.status,410);
+    assert.deepEqual(blockedShown.body,{error:'used'});
   }finally{
     routes.Orchester.target=previous;
     gateway.closeAllConnections();backend.closeAllConnections();

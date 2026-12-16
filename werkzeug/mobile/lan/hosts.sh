@@ -325,7 +325,8 @@ class Backend:
             finally:
                 os.close(fd)
             for _ in range(40):
-                if (self.entwurf_code(offset) if self.app == 'Entwurf' else self.orchester_code(offset)):
+                if (self.entwurf_code(offset) if self.app == 'Entwurf'
+                        else self.orchester_invitation(offset)):
                     return
                 time.sleep(.05)
             raise HostError('pair command timed out')
@@ -336,11 +337,52 @@ class Backend:
             self.stop()
             self.start()
 
+    def json_events(self, offset=0):
+        text = self.output(offset)
+        decoder = json.JSONDecoder()
+        events, position = [], 0
+        while True:
+            start = text.find('{', position)
+            if start < 0:
+                break
+            try:
+                value, end = decoder.raw_decode(text, start)
+            except ValueError:
+                position = start + 1
+                continue
+            if isinstance(value, dict) and isinstance(value.get('event'), str):
+                events.append(value)
+            position = end
+        return events
+
+    def orchester_invitation(self, offset=0):
+        invitation = state = None
+        for event in self.json_events(offset):
+            kind = event.get('event')
+            if kind in ('listening', 'pairing'):
+                code = event.get('pairing_code')
+                expires = event.get('pairing_expires_at')
+                if (isinstance(code, str) and re.fullmatch(r'[a-f0-9]{12}', code)
+                        and type(expires) is int and expires > 0):
+                    invitation, state = (code, expires), 'active'
+            elif kind == 'pairing_used':
+                if state != 'active' or invitation is None:
+                    continue
+                code = event.get('pairing_code')
+                expires = event.get('pairing_expires_at')
+                if ((code is None or code == invitation[0])
+                        and (expires is None or expires == invitation[1])):
+                    state = 'used'
+            elif kind == 'pairing_closed':
+                state = 'closed'
+        if invitation is None:
+            return None
+        return state, invitation[0], invitation[1]
+
     def orchester_code(self, offset=0):
-        pairs = re.findall(r'"pairing_code"\s*:\s*"([a-f0-9]{12})",\s*'
-                           r'"pairing_expires_at"\s*:\s*(\d+)', self.output(offset))
-        if pairs:
-            return pairs[-1][0], int(pairs[-1][1])
+        current = self.orchester_invitation(offset)
+        if current and current[0] == 'active':
+            return current[1], current[2]
 
     def entwurf_code(self, offset=0):
         pairs = re.findall(r'Pairing code: (\d{6}) \(expires in \d+ seconds\) expires_at=(\d+)',
@@ -348,28 +390,31 @@ class Backend:
         if pairs:
             return pairs[-1][0], int(pairs[-1][1])
 
-    def pair_data(self):
+    def invitation(self):
         if self.app == 'Sandkasten':
-            return gateway_token(self.record['file']), None
+            return 'active', gateway_token(self.record['file']), None
         if self.app == 'Orchester':
-            pair = self.orchester_code()
-            if not pair:
+            current = self.orchester_invitation()
+            if not current:
                 raise HostError('code unavailable')
-            code, expires = pair
-        elif self.app == 'Entwurf':
+            return current
+        if self.app == 'Entwurf':
             pair = self.entwurf_code()
             if pair:
-                code, expires = pair
-            else:
-                legacy = re.search(r'Pairing code: (\d{6}) \(expires in (\d+) seconds\)', self.output())
-                if not legacy or not self.legacy_entwurf():
-                    raise HostError('code unavailable')
-                code = legacy[1]
-                expires = self.record['launched'] + int(legacy[2])
-        else:
-            code, expires = self.watchdog(False)
-            if not re.fullmatch(r'[0-9]{6}', code):
+                return 'active', pair[0], pair[1]
+            legacy = re.search(r'Pairing code: (\d{6}) \(expires in (\d+) seconds\)', self.output())
+            if not legacy or not self.legacy_entwurf():
                 raise HostError('code unavailable')
+            return 'active', legacy[1], self.record['launched'] + int(legacy[2])
+        code, expires = self.watchdog(False)
+        if not re.fullmatch(r'[0-9]{6}', code):
+            raise HostError('code unavailable')
+        return 'active', code, expires
+
+    def pair_data(self):
+        state, code, expires = self.invitation()
+        if state != 'active':
+            raise HostError('code unavailable')
         return code, expires
 
     def panel(self, rotate):
@@ -380,19 +425,26 @@ class Backend:
             if self.app == 'Sandkasten':
                 raise HostError('restart required')
             self.refresh()
-        code, expires = self.pair_data()
-        valid_until = min(expires if expires is not None else float('inf'), time.time() + 300)
-        if valid_until <= time.time():
+        state, code, expires = self.invitation()
+        now = time.time()
+        if state != 'active':
+            return json.dumps({state: True})
+        if expires is not None and expires <= now:
             # Rotating these apps' expired codes preserves existing devices.
             if legacy:
                 return json.dumps({'restartRequired': True})
             if not rotate and self.app in ('Orchester', 'Selbstlauf', 'Entwurf'):
                 return self.panel(True)
             return json.dumps({'expired': True})
-        return json.dumps({'code': code, 'expiresAt': int(valid_until * 1000)})
+        # Return the stable backend invitation expiry so repeated shows keep
+        # the same QR digest. Only the UI countdown is capped.
+        expires_at = expires if expires is not None else now + 300
+        return json.dumps({'code': code, 'expiresAt': int(expires_at * 1000)})
 
     def codes(self):
-        code, expires = self.pair_data()
+        state, code, expires = self.invitation()
+        if state != 'active':
+            return f'{state} (refresh required)'
         if expires is None:
             return code + '  valid until stop or restart'
         stamp = time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(expires))
