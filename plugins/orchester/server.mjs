@@ -8,19 +8,14 @@ const tools = [...delegationTools, ...pickerTools];
 const catalog = createCatalog();
 const service = createDelegation(catalog);
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const maxBatch = 50;
 let version;
 
 function error(id, code, message) {
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-async function handle(line) {
-  let request;
-  try {
-    request = JSON.parse(line);
-  } catch {
-    return error(null, -32700, 'Parse error');
-  }
+async function handleRequest(request) {
   const { id, method, params } = request ?? {};
   if (request?.jsonrpc !== '2.0' || typeof method !== 'string') {
     return error(null, -32600, 'Invalid request');
@@ -74,6 +69,24 @@ async function handle(line) {
   };
   if (version >= '2025-06-18') result.structuredContent = data;
   return reply(result);
+}
+
+async function handle(line) {
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return error(null, -32700, 'Parse error');
+  }
+  if (!Array.isArray(request)) return handleRequest(request);
+  if (!request.length) return error(null, -32600, 'Invalid request');
+  if (request.length > maxBatch) return error(null, -32600, 'Batch too large');
+  const responses = [];
+  for (const item of request) {
+    const response = await handleRequest(item);
+    if (response) responses.push(response);
+  }
+  return responses.length ? responses : undefined;
 }
 
 async function serve() {

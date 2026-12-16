@@ -143,6 +143,57 @@ test('stdio discovery and deterministic local jobs with separate provenance', as
   assert.equal((await result((await call('delegate', request)).jobId)).output, review.output);
 });
 
+test('JSON-RPC batches run per item, drop notifications and enforce a bounded size', async t => {
+  const { rpc, read, stdin } = await client(t);
+  const write = messages => stdin.write(JSON.stringify(messages) + '\r\n');
+  write([
+    { jsonrpc: '2.0', id: 'ping', method: 'ping' },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_collaborators', arguments: {} } },
+    { jsonrpc: '2.0', id: 8, method: 'resources/list' },
+  ]);
+  const batch = await read();
+  assert.deepEqual(batch.map(message => message.id), ['ping', 7, 8]);
+  assert.deepEqual(batch[0], { jsonrpc: '2.0', id: 'ping', result: {} });
+  assert.equal(JSON.parse(batch[1].result.content[0].text).collaborators.length, 2);
+  assert.equal(batch[2].result.resources.length, 1);
+
+  // An all-notification batch produces no response at all.
+  write([{ jsonrpc: '2.0', method: 'notifications/initialized' }]);
+  assert.deepEqual((await rpc('ping')).result, {});
+
+  // Invalid elements get individual errors without discarding valid items.
+  write([
+    null,
+    { jsonrpc: '2.0', id: 1, method: 'ping' },
+    { jsonrpc: '2.0', id: 2, method: 3 },
+  ]);
+  const mixed = await read();
+  assert.deepEqual(mixed.map(message => message.id), [null, 1, null]);
+  assert.equal(mixed[0].error.code, -32600);
+  assert.deepEqual(mixed[1], { jsonrpc: '2.0', id: 1, result: {} });
+  assert.equal(mixed[2].error.code, -32600);
+
+  write([]);
+  const empty = await read();
+  assert.equal(Array.isArray(empty), false);
+  assert.equal(empty.id, null);
+  assert.equal(empty.error.code, -32600);
+
+  const full = Array.from({ length: 50 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'ping' }));
+  write(full);
+  const replies = await read();
+  assert.equal(replies.length, 50);
+  assert.deepEqual(replies.map(message => message.id), full.map(message => message.id));
+
+  write(Array.from({ length: 51 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'ping' })));
+  const oversized = await read();
+  assert.equal(Array.isArray(oversized), false);
+  assert.equal(oversized.id, null);
+  assert.equal(oversized.error.code, -32600);
+  assert.deepEqual((await rpc('ping')).result, {});
+});
+
 test('only allowlisted calls and arguments are accepted, oversized lines resync', async t => {
   const { call, rpc, send, read, stdin } = await client(t);
   stdin.write('{\n' + 'x'.repeat(280000) + '\n');
@@ -289,6 +340,46 @@ test('never echo or forward plugin credentials hidden in labels, user fields or 
   const job = await call('delegate', { ...request, alias: 'a' });
   (await a.receive()).res.end(JSON.stringify({ choices: [{ message: { content: 'text ' + secret } }] }));
   assert.equal((await result(job.jobId)).error, 'invalid_response');
+});
+
+test('short configured keys are usable and never echoed or accepted in labels, arguments or replies', async t => {
+  const a = await endpoint(t, 'A', 'openai');
+  const b = await endpoint(t, 'B', 'anthropic');
+  const shortKeys = { ORCHESTER_A_KEY: 'z9Q', ORCHESTER_B_KEY: 'K4!m' };
+  const secret = shortKeys.ORCHESTER_B_KEY;
+  const { call, home, result } = await client(
+    t, { a: { ...a.config, role: 'role-' + secret } }, shortKeys);
+  assert.deepEqual(await call('list_collaborators'), { error: 'invalid_config' });
+  assert.deepEqual(await call('model_picker'), { error: 'invalid_config' });
+  writeFileSync(join(home, 'providers.json'), JSON.stringify({ collaborators: { a: a.config, b: b.config } }));
+  const inventory = await call('list_collaborators');
+  assert.deepEqual(inventory.collaborators.map(c => c.keyConfigured), [true, true]);
+  assert.doesNotMatch(JSON.stringify(inventory), /z9Q|K4!m/);
+  for (const field of ['task', 'material', 'inputVersion']) {
+    for (const key of Object.values(shortKeys)) {
+      assert.deepEqual(await call('delegate', { ...request, alias: 'a', [field]: 'text ' + key }),
+        { error: 'invalid_arguments' });
+    }
+  }
+  assert.equal(a.count(), 0);
+  const job = await call('delegate', { ...request, alias: 'a' });
+  const first = await a.receive();
+  assert.equal(first.headers.authorization, 'Bearer ' + shortKeys.ORCHESTER_A_KEY);
+  first.res.end(JSON.stringify({ choices: [{ message: { content: 'review ' + secret + ' end' } }] }));
+  const failed = await result(job.jobId);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'invalid_response');
+  assert.equal(failed.output, undefined);
+  assert.equal(b.count(), 0);
+  const ok = await call('delegate', { ...request, alias: 'b' });
+  const second = await b.receive();
+  assert.equal(second.headers['x-api-key'], shortKeys.ORCHESTER_B_KEY);
+  second.res.end(JSON.stringify({ content: [{ type: 'text', text: '正常输出' }] }));
+  const done = await result(ok.jobId);
+  assert.equal(done.status, 'succeeded');
+  assert.equal(done.output, '正常输出');
+  assert.equal(a.count(), 1);
+  assert.equal(b.count(), 1);
 });
 
 test('Responses sends only approved input and reads message text and usage in order', async t => {

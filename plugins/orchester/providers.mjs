@@ -3,11 +3,14 @@ import { post, ProviderError } from './network.mjs';
 
 // Guard against accidentally including one of the plugin's own credentials
 // in a task, a label, a version tag, or another provider's returned text.
+// Every non-empty value is matched as a substring, regardless of length; an
+// empty value never matches.
 export function containsKey(value) {
+  if (typeof value !== 'string' || !value) return false;
   return Object.keys(process.env).some(name => {
     if (!/^ORCHESTER_[A-Z0-9_]{1,64}_KEY$/.test(name)) return false;
     const key = process.env[name];
-    return key && (value === key || (key.length >= 6 && value.includes(key)));
+    return Boolean(key) && value.includes(key);
   });
 }
 
@@ -80,6 +83,8 @@ function parseReply(raw, protocol, key) {
   return { output, truncated, usage: { source, inputTokens, outputTokens } };
 }
 
+// Accept any non-empty printable ASCII credential, including short values;
+// containsKey guards all non-empty ORCHESTER_*_KEY values regardless of length.
 function readKey(apiKeyEnv) {
   const key = process.env[apiKeyEnv];
   return key && /^[!-~]{1,4096}$/.test(key) ? key : undefined;

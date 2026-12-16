@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +47,38 @@ test('bad explicit configuration fails closed', t => {
   ]) assert.throws(() => load(changes), /invalid_config/);
   assert.throws(() => load({}, { b: { ...valid, endpoint: 'https://b.example' } }), /invalid_config/);
   assert.ok(load({ endpoint: 'http://[::1]:8080/v1/messages' }).has('a'));
+});
+
+test('containsKey and readKey handle short, empty and invalid key values consistently', () => {
+  const providers = new URL('../providers.mjs', import.meta.url).href;
+  const code = "import { containsKey, describeCollaborator } from " + JSON.stringify(providers) + ";" +
+    "const info = { alias: 'a', simulated: false };" +
+    "const configured = name => describeCollaborator({ info, apiKeyEnv: name }).keyConfigured;" +
+    "console.log(JSON.stringify({" +
+    "  one: configured('ORCHESTER_ONE_KEY')," +
+    "  short: configured('ORCHESTER_SHORT_KEY')," +
+    "  long: configured('ORCHESTER_LONG_KEY')," +
+    "  blank: configured('ORCHESTER_BLANK_KEY')," +
+    "  missing: configured('ORCHESTER_MISSING_KEY')," +
+    "  invalid: configured('ORCHESTER_INVALID_KEY')," +
+    "  oneMatch: containsKey('a~b')," +
+    "  shortEmbedded: containsKey('prefix z9Q7k suffix')," +
+    "  longEmbedded: containsKey('prefix long-secret suffix')," +
+    "  invalidEmbedded: containsKey('prefix two words suffix')," +
+    "  emptyKey: containsKey('plain text')," +
+    "  blankValue: containsKey('')," +
+    "}));";
+  const env = {
+    ORCHESTER_ONE_KEY: '~', ORCHESTER_SHORT_KEY: 'z9Q7k', ORCHESTER_LONG_KEY: 'long-secret',
+    ORCHESTER_BLANK_KEY: '', ORCHESTER_INVALID_KEY: 'two words',
+  };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  const raw = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env });
+  assert.deepEqual(JSON.parse(raw), {
+    one: true, short: true, long: true, blank: false, missing: false, invalid: false,
+    oneMatch: true, shortEmbedded: true, longEmbedded: true, invalidEmbedded: true,
+    emptyKey: false, blankValue: false,
+  });
 });
 
 test('public DNS answers exclude private, special-use and mapped addresses', () => {
