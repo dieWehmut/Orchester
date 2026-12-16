@@ -32,7 +32,12 @@ test('desktop release config enables per-user NSIS installers with the bundled w
   assert.equal(bundle.windows.nsis.installMode, 'currentUser');
   assert.equal(bundle.windows.nsis.displayLanguageSelector, false);
   assert.deepEqual(bundle.windows.nsis.languages, ['English', 'SimpChinese']);
+  assert.equal(bundle.windows.nsis.installerHooks, './installer-hooks.nsh');
   assert.equal(bundle.windows.webviewInstallMode.type, 'downloadBootstrapper');
+  const hooks = fs.readFileSync(
+    path.join(repositoryRoot, 'apps/desktop/src-tauri/installer-hooks.nsh'), 'utf8');
+  assert.match(hooks, /!macro NSIS_HOOK_PREUNINSTALL/);
+  assert.match(hooks, /Orchester\.ModelDock\.exe/);
 });
 
 test('desktop release workflow builds both Windows architectures before staging', () => {

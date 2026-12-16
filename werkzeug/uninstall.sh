@@ -88,6 +88,24 @@ canonical_dir() {
   CDPATH= cd -P -- "$directory" 2>/dev/null && pwd -P
 }
 
+canonical_path() {
+  cp_leaf=$(basename "$1") || return 1
+  cp_parent=$(dirname "$1") || return 1
+  cp_suffix=''
+  while [ ! -e "$cp_parent" ] && [ "$cp_parent" != "/" ]; do
+    cp_base=$(basename "$cp_parent") || return 1
+    cp_next=$(dirname "$cp_parent") || return 1
+    [ "$cp_next" != "$cp_parent" ] || break
+    cp_suffix="/$cp_base$cp_suffix"
+    cp_parent=$cp_next
+  done
+  cp_resolved=$(canonical_dir "$cp_parent") || return 1
+  if [ "$cp_resolved" = "/" ]; then
+    cp_resolved=''
+  fi
+  printf '%s%s/%s\n' "$cp_resolved" "$cp_suffix" "$cp_leaf"
+}
+
 normalize_local_path() {
   candidate=$1
   case "$candidate" in
@@ -608,8 +626,14 @@ if [ -e "$ROOT/bin" ]; then
 fi
 
 BIN=$(normalize_local_path "$BIN")
-[ "$BIN" = "$ROOT/bin/orchester" ] || [ "$BIN" = "$ROOT/bin/orchester.exe" ] \
-  || die "receipt bin is outside the expected Orchester bin path"
+BIN_INPUT_DIR=$(dirname "$BIN")
+BIN_CANON=$(canonical_path "$BIN") \
+  || die "could not resolve receipt bin path"
+case "$BIN_CANON" in
+  "$ROOT/bin/orchester"|"$ROOT/bin/orchester.exe") ;;
+  *) die "receipt bin is outside the expected Orchester bin path" ;;
+esac
+BIN=$BIN_CANON
 if [ -n "$SHIM" ]; then
   SHIM=$(normalize_local_path "$SHIM")
   [ "$(basename "$SHIM")" = "orchester.cmd" ] \
@@ -658,8 +682,14 @@ if [ "$SEEN_WINDOWS_PATH_ITEM" -eq 1 ] || [ "$SEEN_WINDOWS_PATH_ADDED" -eq 1 ]; 
       || die "cygpath is required to validate the recorded Windows PATH entry"
     expected_windows_path=$(cygpath -aw "$ROOT/bin" 2>/dev/null | tr -d '\r') \
       || die "could not convert the install bin directory to a Windows path"
-    [ "$(normalize_windows_path "$WINDOWS_PATH_ITEM")" = "$(normalize_windows_path "$expected_windows_path")" ] \
-      || die "recorded Windows PATH entry does not point at this install root"
+    windows_path_normalized=$(normalize_windows_path "$WINDOWS_PATH_ITEM")
+    if [ "$windows_path_normalized" != "$(normalize_windows_path "$expected_windows_path")" ]; then
+      expected_receipt_windows_path=$(cygpath -aw "$BIN_INPUT_DIR" 2>/dev/null | tr -d '\r') || expected_receipt_windows_path=''
+      [ -n "$expected_receipt_windows_path" ] \
+        || die "could not convert the receipt bin directory to a Windows path"
+      [ "$windows_path_normalized" = "$(normalize_windows_path "$expected_receipt_windows_path")" ] \
+        || die "recorded Windows PATH entry does not point at this install root"
+    fi
   fi
 else
   WINDOWS_PATH_ITEM=''
@@ -707,6 +737,7 @@ fi
 
 if [ "$NO_PATH_UPDATE" = false ]; then
   EXPECTED_PATH_LINE="export PATH=\"$ROOT/bin:\$PATH\""
+  EXPECTED_RECEIPT_PATH_LINE="export PATH=\"$BIN_INPUT_DIR:\$PATH\""
   while IFS= read -r record || [ -n "$record" ]; do
     SAVED_IFS=$IFS
     IFS=$TAB
@@ -718,8 +749,9 @@ EOF
     [ "$path_added" = 1 ] || continue
     profile_is_supported "$profile" \
       || die "receipt profile is outside the supported user profile set: $profile"
-    [ "$path_line" = "$EXPECTED_PATH_LINE" ] \
-      || die "receipt PATH line does not match this install root"
+    if [ "$path_line" != "$EXPECTED_PATH_LINE" ] && [ "$path_line" != "$EXPECTED_RECEIPT_PATH_LINE" ]; then
+      die "receipt PATH line does not match this install root"
+    fi
     case "$marker" in
       ''|'# Orchester CLI') ;;
       *) die "receipt PATH marker is not recognized" ;;

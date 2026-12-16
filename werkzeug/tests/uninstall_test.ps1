@@ -197,6 +197,17 @@ try {
     Assert-Missing $boot.Bin
     $env:ORCHESTER_UNINSTALL_SCRIPT_URL = $OriginalUninstallerUrl
 
+    # The bootstrap must propagate a failing local uninstaller exit code.
+    $bootFailure = New-Fixture "bootstrap-failure"
+    Write-Receipt $bootFailure (New-ReceiptLines $bootFailure)
+    Write-Utf8File $bootFailure.Bin "modified binary`r`n"
+    $env:ORCHESTER_UNINSTALL_SCRIPT_URL = "http://127.0.0.1:1/must-not-download"
+    $result = Invoke-Uninstaller -Root $bootFailure.Root -NoPathUpdate -UseBootstrap
+    Assert-Rejected $result "bootstrap swallowed uninstaller failure"
+    Assert-Exists $bootFailure.Bin
+    Assert-Exists $bootFailure.Receipt
+    $env:ORCHESTER_UNINSTALL_SCRIPT_URL = $OriginalUninstallerUrl
+
     # Purge removes known files but preserves unknown user data.
     $purge = New-Fixture "purge"
     $knownConfig = Join-Path $env:ORCHESTER_HOME "orchester.jsonc"

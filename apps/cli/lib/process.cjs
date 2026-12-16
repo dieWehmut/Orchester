@@ -56,9 +56,14 @@ function runNativeCli(options = {}) {
   return new Promise((resolve) => {
     let child;
     let settled = false;
+    // On Windows, Ctrl+C reaches every process attached to the console. Node
+    // implements child.kill('SIGINT') with TerminateProcess, which skips the
+    // child's graceful shutdown and can orphan its grandchildren. Swallow the
+    // parent's SIGINT instead and let the child's own exit decide the result.
     const forwardingSignals = platform === 'win32'
-      ? ['SIGINT', 'SIGTERM']
+      ? ['SIGTERM']
       : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    const swallowedSignals = platform === 'win32' ? ['SIGINT'] : [];
     const forwardingListeners = new Map();
 
     const cleanup = () => {
@@ -146,6 +151,12 @@ function runNativeCli(options = {}) {
           onSignalForwardingError();
         }
       };
+      forwardingListeners.set(signal, listener);
+      parentProcess.on(signal, listener);
+    }
+
+    for (const signal of swallowedSignals) {
+      const listener = () => {};
       forwardingListeners.set(signal, listener);
       parentProcess.on(signal, listener);
     }

@@ -199,18 +199,34 @@ test('forwards parent signals and removes all forwarding listeners after exit', 
   assert.equal(child.listenerCount('exit'), 0);
 });
 
-test('forwards SIGINT and SIGTERM but does not register SIGHUP on Windows', async () => {
+test('swallows SIGINT but forwards SIGTERM and ignores SIGHUP on Windows', async () => {
   const { child, completion, parentProcess } = startWithFakeChild({ platform: 'win32' });
 
   assert.equal(parentProcess.listenerCount('SIGINT'), 1);
   assert.equal(parentProcess.listenerCount('SIGTERM'), 1);
   assert.equal(parentProcess.listenerCount('SIGHUP'), 0);
   parentProcess.emit('SIGINT');
+  assert.deepEqual(child.forwardedSignals, []);
+  assert.equal(parentProcess.exitCode, undefined);
   parentProcess.emit('SIGTERM');
-  assert.deepEqual(child.forwardedSignals, ['SIGINT', 'SIGTERM']);
+  assert.deepEqual(child.forwardedSignals, ['SIGTERM']);
 
   child.emit('exit', 0, null);
   assert.equal(await completion, 0);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    assert.equal(parentProcess.listenerCount(signal), 0);
+  }
+});
+
+test('lets the child exit code decide after a swallowed Windows SIGINT', async () => {
+  const { child, completion, parentProcess } = startWithFakeChild({ platform: 'win32' });
+
+  parentProcess.emit('SIGINT');
+  assert.deepEqual(child.forwardedSignals, []);
+  child.emit('exit', 0, null);
+
+  assert.equal(await completion, 0);
+  assert.equal(parentProcess.exitCode, 0);
 });
 
 test('mirrors child exit codes zero and 42', async () => {

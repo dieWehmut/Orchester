@@ -58,6 +58,10 @@ if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
     $localInstaller = Join-Path $PSScriptRoot "werkzeug\install.ps1"
     if (Test-Path -LiteralPath $localInstaller -PathType Leaf) {
         & $localInstaller @forwarded
+        $localExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+        if ($null -ne $localExitCode -and $localExitCode -ne 0) {
+            exit $localExitCode
+        }
         return
     }
 }
@@ -77,6 +81,7 @@ try {
 
 $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("orchester-install-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $temporaryDirectory | Out-Null
+$installerExitCode = 0
 try {
     $archive = Join-Path $temporaryDirectory "source.zip"
     $archiveUrl = "$Repo/archive/$Ref.zip"
@@ -97,8 +102,15 @@ try {
     }
 
     & $installer @forwarded
+    $lastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $lastExitCode) {
+        $installerExitCode = $lastExitCode
+    }
 } finally {
     if (Test-Path -LiteralPath $temporaryDirectory) {
         Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+if ($installerExitCode -ne 0) {
+    exit $installerExitCode
 }

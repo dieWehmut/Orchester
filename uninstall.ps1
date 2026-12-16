@@ -34,6 +34,10 @@ if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
 $forwarded = Get-ForwardedArguments
 if ($localUninstaller -and (Test-Path -LiteralPath $localUninstaller -PathType Leaf)) {
     & $localUninstaller @forwarded
+    $localExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $localExitCode -and $localExitCode -ne 0) {
+        exit $localExitCode
+    }
     return
 }
 

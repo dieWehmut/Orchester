@@ -59,7 +59,8 @@
         "installMode": "currentUser",
         "compression": "lzma",
         "languages": ["English", "SimpChinese"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "./installer-hooks.nsh"
       }
     }
   }

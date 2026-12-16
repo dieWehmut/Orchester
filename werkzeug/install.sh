@@ -24,6 +24,7 @@ else
 fi
 NO_PATH_UPDATE="${ORCHESTER_NO_PATH_UPDATE:-false}"
 KEEP_TMP="${ORCHESTER_KEEP_TMP:-false}"
+TAB=$(printf '\t')
 
 if [ -t 1 ]; then
   C_RED="$(printf '\033[31m')"
@@ -207,6 +208,9 @@ install_rustup() {
   fi
   [ -n "${CARGO_HOME:-}" ] && prepend_dir "$CARGO_HOME/bin"
   export PATH
+  if have_cmd rustup; then
+    rustup default stable >/dev/null 2>&1 || true
+  fi
 }
 
 ensure_dependencies() {
@@ -232,7 +236,6 @@ ensure_dependencies() {
   fi
 
   if have_cmd rustup; then
-    rustup default stable >/dev/null 2>&1 || true
     case "$(uname -s 2>/dev/null || echo unknown)" in
       MINGW*|MSYS*|CYGWIN*)
         rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --force-non-host >/dev/null 2>&1 || true
@@ -576,7 +579,7 @@ done
 
 [ -n "$INSTALL_ROOT" ] || die "could not determine install root; set ORCHESTER_INSTALL_ROOT or HOME"
 mkdir -p "$INSTALL_ROOT"
-INSTALL_ROOT="$(CDPATH= cd -- "$INSTALL_ROOT" && pwd)" || die "could not resolve install root"
+INSTALL_ROOT="$(CDPATH= cd -P -- "$INSTALL_ROOT" && pwd -P)" || die "could not resolve install root"
 
 case "$(uname -s 2>/dev/null || echo unknown)" in
   MINGW*|MSYS*|CYGWIN*)
@@ -599,6 +602,9 @@ prepend_dir "$INSTALL_ROOT/bin"
 export PATH
 
 ensure_dependencies
+if ! have_cmd sha256sum && ! have_cmd shasum && ! have_cmd openssl; then
+  die "sha256 tool is required to write the install receipt"
+fi
 configure_windows_gnu_linker
 configure_cargo_build_target
 
@@ -617,7 +623,118 @@ fi
 TMP_DIR=""
 PATH_RECORDS_FILE=""
 RECEIPT_TMP_FILE=""
+ROLLBACK_NEEDED=0
+ROLLBACK_PROFILES=""
+ROLLBACK_CREATED_PROFILES=""
+SHIM=""
+SHIM_HASH=""
+WINDOWS_PATH_ITEM=""
+WINDOWS_PATH_ADDED="0"
+
+rollback_profile_line() {
+  rp_profile=$1
+  rp_line=$2
+  [ -f "$rp_profile" ] || return 0
+  if [ -L "$rp_profile" ] || [ -h "$rp_profile" ]; then
+    return 0
+  fi
+  grep -F -x "$rp_line" "$rp_profile" >/dev/null 2>&1 || return 0
+  rp_dir=$(dirname "$rp_profile")
+  rp_tmp=$(mktemp "$rp_dir/.orchester-rollback.XXXXXX" 2>/dev/null) || return 0
+  rp_changed=0
+  rp_pending=''
+  while IFS= read -r rp_current || [ -n "$rp_current" ]; do
+    if [ "$rp_current" = "$rp_line" ]; then
+      rp_pending=''
+      rp_changed=1
+      continue
+    fi
+    if [ -n "$rp_pending" ]; then
+      printf '%s\n' "$rp_pending" >> "$rp_tmp" 2>/dev/null || { rm -f "$rp_tmp"; return 0; }
+      rp_pending=''
+    fi
+    if [ "$rp_current" = '# Orchester CLI' ]; then
+      rp_pending=$rp_current
+    else
+      printf '%s\n' "$rp_current" >> "$rp_tmp" 2>/dev/null || { rm -f "$rp_tmp"; return 0; }
+    fi
+  done < "$rp_profile"
+  if [ -n "$rp_pending" ]; then
+    printf '%s\n' "$rp_pending" >> "$rp_tmp" 2>/dev/null || { rm -f "$rp_tmp"; return 0; }
+  fi
+  if [ "$rp_changed" -eq 1 ]; then
+    mv -f "$rp_tmp" "$rp_profile" 2>/dev/null || { rm -f "$rp_tmp"; return 0; }
+  else
+    rm -f "$rp_tmp"
+  fi
+  return 0
+}
+
+remove_windows_user_path_rollback() {
+  item=$1
+  have_cmd powershell.exe || return 0
+  WIN_PATH_ITEM="$item" powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '
+$ErrorActionPreference = "Stop"
+$item = $env:WIN_PATH_ITEM
+function Normalize-PathText([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    try {
+        return ([System.IO.Path]::GetFullPath($Path)).TrimEnd("\").ToLowerInvariant()
+    } catch {
+        return $null
+    }
+}
+$needle = Normalize-PathText $item
+if ($null -eq $needle) { exit 1 }
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if ([string]::IsNullOrWhiteSpace($userPath)) { exit 0 }
+$parts = @($userPath.Split([char]";"))
+$kept = @($parts | Where-Object {
+    $candidate = Normalize-PathText $_
+    $null -eq $candidate -or $candidate -ne $needle
+})
+if ($kept.Count -ne $parts.Count) {
+    [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), "User")
+}
+' >/dev/null 2>&1 || true
+}
+
+rollback_changes() {
+  [ "$ROLLBACK_NEEDED" = "1" ] || return 0
+  ROLLBACK_NEEDED=0
+  if [ -n "$ROLLBACK_PROFILES" ] || [ -n "$ROLLBACK_CREATED_PROFILES" ]; then
+    (
+      set -f
+      old_ifs=$IFS
+      IFS='
+'
+      for entry in $ROLLBACK_PROFILES; do
+        [ -n "$entry" ] || continue
+        rprofile=${entry%%"$TAB"*}
+        rline=${entry#*"$TAB"}
+        [ "$rline" != "$entry" ] || continue
+        rollback_profile_line "$rprofile" "$rline" || true
+      done
+      for rprofile in $ROLLBACK_CREATED_PROFILES; do
+        [ -n "$rprofile" ] || continue
+        rm -f "$rprofile" 2>/dev/null || true
+      done
+      IFS=$old_ifs
+    )
+  fi
+  if [ -n "$SHIM" ]; then
+    rm -f "$SHIM" 2>/dev/null || true
+  fi
+  if [ "$WINDOWS_PATH_ADDED" = "1" ] && [ -n "$WINDOWS_PATH_ITEM" ]; then
+    remove_windows_user_path_rollback "$WINDOWS_PATH_ITEM" || true
+    WINDOWS_PATH_ADDED="0"
+  fi
+}
+
 cleanup() {
+  if [ "$ROLLBACK_NEEDED" = "1" ]; then
+    rollback_changes || true
+  fi
   if [ -n "$TMP_DIR" ] && [ "$KEEP_TMP" != "true" ]; then
     rm -rf "$TMP_DIR"
   elif [ -n "$TMP_DIR" ]; then
@@ -626,7 +743,45 @@ cleanup() {
   [ -z "$PATH_RECORDS_FILE" ] || rm -f "$PATH_RECORDS_FILE"
   [ -z "$RECEIPT_TMP_FILE" ] || rm -f "$RECEIPT_TMP_FILE"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+write_install_receipt() {
+  receipt_shim=$1
+  receipt_shim_hash=$2
+  RECEIPT_TMP_FILE="$(mktemp "$RECEIPT_DIR/.install.receipt.XXXXXX")" || return 1
+  {
+    printf 'schema\t1\n'
+    printf 'install_root\t%s\n' "$INSTALL_ROOT"
+    printf 'bin\t%s\n' "$BIN"
+    printf 'binary_hash\t%s\n' "$BINARY_HASH"
+    printf 'shim\t%s\n' "$receipt_shim"
+    printf 'shim_hash\t%s\n' "$receipt_shim_hash"
+    if [ "$WINDOWS_PATH_ADDED" = "1" ]; then
+      printf 'windows_path_item\t%s\nwindows_path_added\t1\n' "$WINDOWS_PATH_ITEM"
+    fi
+    if [ -n "$PATH_RECORDS_FILE" ] && [ -f "$PATH_RECORDS_FILE" ]; then
+      cat "$PATH_RECORDS_FILE"
+    fi
+  } > "$RECEIPT_TMP_FILE" || {
+    rm -f "$RECEIPT_TMP_FILE"
+    RECEIPT_TMP_FILE=""
+    return 1
+  }
+  chmod 600 "$RECEIPT_TMP_FILE" || {
+    rm -f "$RECEIPT_TMP_FILE"
+    RECEIPT_TMP_FILE=""
+    return 1
+  }
+  mv -f "$RECEIPT_TMP_FILE" "$RECEIPT_DIR/install.receipt" || {
+    rm -f "$RECEIPT_TMP_FILE"
+    RECEIPT_TMP_FILE=""
+    return 1
+  }
+  RECEIPT_TMP_FILE=""
+  return 0
+}
 
 if [ -n "$LOCAL_ROOT" ]; then
   SRC_DIR="$LOCAL_ROOT"
@@ -657,30 +812,54 @@ info "Installing orchester to $BIN_DIR"
 BIN="$BIN_DIR/orchester$EXE_SUFFIX"
 [ -x "$BIN" ] || [ -f "$BIN" ] || die "install completed but $BIN was not found"
 
+receipt_value "$INSTALL_ROOT" || die "install root contains unsupported control characters"
+receipt_value "$BIN" || die "binary path contains unsupported control characters"
+BINARY_HASH="$(sha256_file "$BIN")" || die "sha256 tool is required to write the install receipt"
+[ "${#BINARY_HASH}" -eq 64 ] || die "could not calculate a valid binary hash"
+case "$BINARY_HASH" in
+  *[!0-9a-f]*) die "could not calculate a lowercase binary hash" ;;
+esac
+RECEIPT_DIR="$INSTALL_ROOT/.orchester"
+mkdir -p "$RECEIPT_DIR" || die "could not create receipt directory: $RECEIPT_DIR"
 PATH_RECORDS_FILE="$(mktemp "${TMPDIR:-/tmp}/orchester-paths.XXXXXX")" || die "could not create receipt staging file"
-SHIM=""
-WINDOWS_PATH_ITEM=""
-WINDOWS_PATH_ADDED="0"
+write_install_receipt "" "" || die "could not write install receipt"
+
+if ! VERSION_OUTPUT="$("$BIN" --version)"; then
+  die "orchester --version failed"
+fi
 
 append_path_line() {
   profile="$1"
   line="export PATH=\"$BIN_DIR:\$PATH\""
-  [ -f "$profile" ] || : > "$profile"
+  receipt_value "$profile" || die "profile path contains unsupported control characters: $profile"
+  receipt_value "$line" || die "profile PATH line contains unsupported control characters"
+  profile_created=0
+  if [ ! -f "$profile" ]; then
+    : > "$profile" || die "could not create profile: $profile"
+    profile_created=1
+  fi
   if ! grep -F "$line" "$profile" >/dev/null 2>&1; then
-    printf '\n# Orchester CLI\n%s\n' "$line" >> "$profile"
-    receipt_value "$profile" || die "profile path contains unsupported control characters: $profile"
-    receipt_value "$line" || die "profile PATH line contains unsupported control characters"
+    if [ "$profile_created" = "1" ]; then
+      ROLLBACK_CREATED_PROFILES="${ROLLBACK_CREATED_PROFILES}${profile}
+"
+    fi
+    ROLLBACK_PROFILES="${ROLLBACK_PROFILES}${profile}${TAB}${line}
+"
     printf 'path_profile\t%s\npath_added\t1\npath_line\t%s\npath_marker\t# Orchester CLI\n' \
-      "$profile" "$line" >> "$PATH_RECORDS_FILE"
+      "$profile" "$line" >> "$PATH_RECORDS_FILE" \
+      || die "could not record PATH update for $profile"
+    printf '\n# Orchester CLI\n%s\n' "$line" >> "$profile" || die "could not update profile: $profile"
     ok "Added $BIN_DIR to $profile"
   fi
 }
 
+ROLLBACK_NEEDED=1
 if [ "$NO_PATH_UPDATE" != "true" ]; then
   if is_windows_shell; then
     ensure_windows_user_path "$BIN_DIR" || warn "Could not update Windows user PATH automatically; add $(to_windows_path "$BIN_DIR") manually."
     if shim_result="$(ensure_windows_command_shim "$BIN")"; then
       SHIM="$shim_result"
+      receipt_value "$SHIM" || die "command shim path contains unsupported control characters"
     else
       warn "Open a new Windows terminal before running 'orchester' if this terminal cannot find it."
     fi
@@ -705,39 +884,23 @@ if [ "$NO_PATH_UPDATE" != "true" ]; then
   esac
 fi
 
-RECEIPT_DIR="$INSTALL_ROOT/.orchester"
-mkdir -p "$RECEIPT_DIR"
-BINARY_HASH="$(sha256_file "$BIN")" || die "sha256 tool is required to write the install receipt"
-[ "${#BINARY_HASH}" -eq 64 ] || die "could not calculate a valid binary hash"
-case "$BINARY_HASH" in
-  *[!0-9a-f]*) die "could not calculate a lowercase binary hash" ;;
-esac
 SHIM_HASH=""
 if [ -n "$SHIM" ]; then
   SHIM_HASH="$(sha256_file "$SHIM")" || die "could not calculate the command shim hash"
+  [ "${#SHIM_HASH}" -eq 64 ] || die "could not calculate a valid command shim hash"
+  case "$SHIM_HASH" in
+    *[!0-9a-f]*) die "could not calculate a lowercase command shim hash" ;;
+  esac
 fi
-receipt_value "$INSTALL_ROOT" || die "install root contains unsupported control characters"
-receipt_value "$BIN" || die "binary path contains unsupported control characters"
-RECEIPT_TMP_FILE="$(mktemp "$RECEIPT_DIR/.install.receipt.XXXXXX")" || die "could not stage install receipt"
-{
-  printf 'schema\t1\n'
-  printf 'install_root\t%s\n' "$INSTALL_ROOT"
-  printf 'bin\t%s\n' "$BIN"
-  printf 'binary_hash\t%s\n' "$BINARY_HASH"
-  printf 'shim\t%s\n' "$SHIM"
-  printf 'shim_hash\t%s\n' "$SHIM_HASH"
-  if [ "$WINDOWS_PATH_ADDED" = "1" ]; then
-    printf 'windows_path_item\t%s\nwindows_path_added\t1\n' "$WINDOWS_PATH_ITEM"
-  fi
-  cat "$PATH_RECORDS_FILE"
-} > "$RECEIPT_TMP_FILE"
-chmod 600 "$RECEIPT_TMP_FILE"
-mv -f "$RECEIPT_TMP_FILE" "$RECEIPT_DIR/install.receipt"
-RECEIPT_TMP_FILE=""
+if [ "$WINDOWS_PATH_ADDED" = "1" ]; then
+  receipt_value "$WINDOWS_PATH_ITEM" || die "Windows PATH entry contains unsupported control characters"
+fi
+write_install_receipt "$SHIM" "$SHIM_HASH" || die "could not write install receipt"
+ROLLBACK_NEEDED=0
 
 ok "Installed $BIN"
 info "Version check:"
-"$BIN" --version
+printf '%s\n' "$VERSION_OUTPUT"
 if [ "$NO_PATH_UPDATE" = "true" ]; then
   ok "Done. Try: $BIN doctor"
 else

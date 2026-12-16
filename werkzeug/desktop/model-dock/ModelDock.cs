@@ -16,6 +16,7 @@ using System.Linq;
 using Rectangle = System.Drawing.Rectangle;
 using Screen = System.Windows.Forms.Screen;
 using System.Windows.Automation;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Collections.Generic;
@@ -329,6 +330,18 @@ internal sealed partial class Dock {
             if(expanded){visible=0;Place(false);}
         }
     }
+    private static void ExitWhenParentExits(int parentPid){
+        try{
+            using(var parent=Process.GetProcessById(parentPid)){
+                if(parent.Id==Process.GetCurrentProcess().Id)return;
+                parent.WaitForExit();
+            }
+        }catch(ArgumentException){
+        }catch(InvalidOperationException){
+        }catch(System.ComponentModel.Win32Exception){
+        }
+        Environment.Exit(0);
+    }
     [STAThread] static void Main(string[] args){
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -355,9 +368,21 @@ internal sealed partial class Dock {
             catch(Exception e){File.WriteAllText(args[1],"Offline checks failed: "+e);Environment.ExitCode=1;}
             return;
         }
+        int parentPid=0;
+        for(int i=0;i+1<args.Length;i++){
+            if(args[i]=="--parent-pid"){
+                int parsedPid;
+                if(int.TryParse(args[i+1],out parsedPid) && parsedPid>0)parentPid=parsedPid;
+            }
+        }
         bool start;
         using(var instance=new System.Threading.Mutex(true,@"Local\Orchester.ChatGPT.ModelDock.v1",out start)){
             if(!start)return;
+            if(parentPid>0){
+                var watcher=new Thread(delegate(){ExitWhenParentExits(parentPid);});
+                watcher.IsBackground=true;
+                watcher.Start();
+            }
             var dock=new Dock();app.Run();GC.KeepAlive(dock);
         }
     }

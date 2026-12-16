@@ -258,6 +258,27 @@ function Ensure-UserPath([string]$PathItem) {
     return $true
 }
 
+function Remove-UserPathItem([string]$PathItem) {
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ([string]::IsNullOrWhiteSpace($userPath)) {
+        return
+    }
+    $normalizedPathItem = $PathItem.Trim().TrimEnd('\').ToLowerInvariant()
+    $kept = [System.Collections.Generic.List[string]]::new()
+    $removed = $false
+    foreach ($part in $userPath.Split([char]';')) {
+        if ($part.Trim().TrimEnd('\').ToLowerInvariant() -eq $normalizedPathItem) {
+            $removed = $true
+        } else {
+            $kept.Add($part)
+        }
+    }
+    if ($removed) {
+        [Environment]::SetEnvironmentVariable("Path", ($kept -join ';'), "User")
+        Write-Host "Removed $PathItem from Windows user PATH"
+    }
+}
+
 function Test-PathInProcessPath([string]$PathItem) {
     $normalizedPathItem = $PathItem.Trim().TrimEnd('\').ToLowerInvariant()
     foreach ($part in ($env:Path -split ';')) {
@@ -362,6 +383,7 @@ function Test-WritableDirectory([string]$PathItem) {
 }
 
 function Ensure-WindowsCommandShim([string]$Target) {
+    $script:OrchesterShimBackup = $null
     $shimDir = $null
 
     if ($env:ORCHESTER_WINDOWS_SHIM_DIR) {
@@ -423,6 +445,17 @@ function Ensure-WindowsCommandShim([string]$Target) {
     if (-not (Test-OwnedCommandShim $shim)) {
         return $null
     }
+    if (Test-Path -LiteralPath $shim) {
+        $script:OrchesterShimBackup = @{
+            Existed = $true
+            Bytes = [System.IO.File]::ReadAllBytes($shim)
+        }
+    } else {
+        $script:OrchesterShimBackup = @{
+            Existed = $false
+            Bytes = $null
+        }
+    }
     Set-Content -LiteralPath $shim -Value @("@echo off", "`"$Target`" %*") -Encoding ASCII
     return $shim
 }
@@ -456,18 +489,24 @@ if (-not (Test-Path -LiteralPath $Installed)) {
     throw "install completed but $Installed was not found"
 }
 
+$binaryHash = (Get-FileHash -LiteralPath $Installed -Algorithm SHA256).Hash.ToLowerInvariant()
+$receiptPath = Join-Path $InstallRoot ".orchester\install.receipt"
 $windowsPathAdded = $false
 $shim = $null
-if (-not $NoPathUpdate) {
-    $windowsPathAdded = [bool](Ensure-UserPath $BinDir)
-    Prepend-PathIfExists $BinDir
-    $shim = Ensure-WindowsCommandShim $Installed
-    if ($shim) {
-        Write-Host "Added Windows command shim: $shim"
-    } else {
-        Write-Warning "Open a new Windows terminal before running 'orchester' if this terminal cannot find it."
-    }
-}
+$shimHash = ""
+$shimBackup = $null
+
+# Record the installed binary before touching PATH, the shim, or running the
+# version check, so a later failure still leaves an uninstallable receipt.
+Write-InstallReceipt `
+    -ReceiptPath $receiptPath `
+    -Root $InstallRoot `
+    -Binary $Installed `
+    -BinaryHash $binaryHash `
+    -Shim "" `
+    -ShimHash "" `
+    -WindowsPathAdded $false `
+    -WindowsPathItem $BinDir
 
 Write-Host ""
 Write-Host "Installed:"
@@ -479,22 +518,56 @@ if ($LASTEXITCODE -ne 0) {
     throw "orchester --version failed with exit code $LASTEXITCODE"
 }
 
-$binaryHash = (Get-FileHash -LiteralPath $Installed -Algorithm SHA256).Hash.ToLowerInvariant()
-$shimHash = ""
-if ($shim) {
-    $shimHash = (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash.ToLowerInvariant()
+try {
+    if (-not $NoPathUpdate) {
+        $windowsPathAdded = [bool](Ensure-UserPath $BinDir)
+        Prepend-PathIfExists $BinDir
+        $script:OrchesterShimBackup = $null
+        $shim = Ensure-WindowsCommandShim $Installed
+        $shimBackup = $script:OrchesterShimBackup
+        if ($shim) {
+            Write-Host "Added Windows command shim: $shim"
+        } else {
+            Write-Warning "Open a new Windows terminal before running 'orchester' if this terminal cannot find it."
+        }
+    }
+
+    $shimHash = ""
+    if ($shim) {
+        $shimHash = (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $receiptArguments = @{
+        ReceiptPath = $receiptPath
+        Root = $InstallRoot
+        Binary = $Installed
+        BinaryHash = $binaryHash
+        Shim = if ($shim) { $shim } else { "" }
+        ShimHash = $shimHash
+        WindowsPathAdded = $windowsPathAdded
+        WindowsPathItem = $BinDir
+    }
+    Write-InstallReceipt @receiptArguments
+} catch {
+    if ($windowsPathAdded) {
+        try {
+            Remove-UserPathItem $BinDir
+        } catch {
+        }
+        $windowsPathAdded = $false
+    }
+    if ($shim) {
+        try {
+            if ($null -ne $shimBackup -and $shimBackup.Existed) {
+                [System.IO.File]::WriteAllBytes($shim, [byte[]]$shimBackup.Bytes)
+            } elseif (Test-Path -LiteralPath $shim) {
+                Remove-Item -LiteralPath $shim -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+        }
+    }
+    throw
 }
-$receiptArguments = @{
-    ReceiptPath = Join-Path $InstallRoot ".orchester\install.receipt"
-    Root = $InstallRoot
-    Binary = $Installed
-    BinaryHash = $binaryHash
-    Shim = if ($shim) { $shim } else { "" }
-    ShimHash = $shimHash
-    WindowsPathAdded = $windowsPathAdded
-    WindowsPathItem = $BinDir
-}
-Write-InstallReceipt @receiptArguments
+
 Write-Host ""
 if ($NoPathUpdate) {
     Write-Host "PATH update was skipped. Run '$Installed' directly or add '$BinDir' to PATH."

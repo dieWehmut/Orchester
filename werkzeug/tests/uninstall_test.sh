@@ -524,8 +524,46 @@ BOOTSTRAP_BASENAME_HASH=$(sha256 "$BOOTSTRAP_BASENAME_BIN")
 assert_missing "$BOOTSTRAP_BASENAME_BIN"
 assert_missing "$BOOTSTRAP_BASENAME_RECEIPT"
 
-if [ "${ORCHESTER_REQUIRE_SYMLINK_TESTS:-false}" = true ] && [ "$SYMLINK_TESTS_RUN" -ne 3 ]; then
-  fail "required 3 symlink tests, ran $SYMLINK_TESTS_RUN"
+# A legacy receipt may record paths through a symlinked parent directory. The
+# uninstaller resolves the receipt root, bin path, and PATH line physically.
+LEGACY_PARENT_REAL="$TMP_ROOT/legacy-parent-real"
+LEGACY_PARENT_ALIAS="$TMP_ROOT/legacy-parent-alias"
+mkdir -p "$LEGACY_PARENT_REAL"
+if ln -s "$LEGACY_PARENT_REAL" "$LEGACY_PARENT_ALIAS" 2>/dev/null && [ -L "$LEGACY_PARENT_ALIAS" ]; then
+  SYMLINK_TESTS_RUN=$((SYMLINK_TESTS_RUN + 1))
+  LEGACY_ROOT_LOGICAL="$LEGACY_PARENT_ALIAS/install"
+  LEGACY_BIN_LOGICAL="$LEGACY_ROOT_LOGICAL/bin/orchester"
+  LEGACY_RECEIPT="$LEGACY_ROOT_LOGICAL/.orchester/install.receipt"
+  LEGACY_PROFILE="$HOME/.profile"
+  LEGACY_LINE="export PATH=\"$LEGACY_ROOT_LOGICAL/bin:\$PATH\""
+  mkdir -p "$LEGACY_ROOT_LOGICAL/bin" "$LEGACY_ROOT_LOGICAL/.orchester"
+  printf '%s\n' 'legacy symlink binary' > "$LEGACY_BIN_LOGICAL"
+  printf '%s\n' '# Orchester CLI' >> "$LEGACY_PROFILE"
+  printf '%s\n' "$LEGACY_LINE" >> "$LEGACY_PROFILE"
+  LEGACY_HASH=$(sha256 "$LEGACY_BIN_LOGICAL")
+  {
+    printf 'schema\t1\n'
+    printf 'install_root\t%s\n' "$LEGACY_ROOT_LOGICAL"
+    printf 'bin\t%s\n' "$LEGACY_BIN_LOGICAL"
+    printf 'binary_hash\t%s\n' "$LEGACY_HASH"
+    printf 'shim\t\n'
+    printf 'shim_hash\t\n'
+    printf 'path_profile\t%s\n' "$LEGACY_PROFILE"
+    printf 'path_added\t1\n'
+    printf 'path_line\t%s\n' "$LEGACY_LINE"
+    printf 'path_marker\t# Orchester CLI\n'
+  } > "$LEGACY_RECEIPT"
+  run_uninstaller --root "$LEGACY_ROOT_LOGICAL"
+  assert_missing "$LEGACY_BIN_LOGICAL"
+  assert_missing "$LEGACY_RECEIPT"
+  assert_not_contains "$LEGACY_PROFILE" "$LEGACY_LINE"
+  assert_not_contains "$LEGACY_PROFILE" '# Orchester CLI'
+else
+  printf '%s\n' 'uninstall test: SKIP legacy symlinked parent receipt (host denied symlink creation)'
+fi
+
+if [ "${ORCHESTER_REQUIRE_SYMLINK_TESTS:-false}" = true ] && [ "$SYMLINK_TESTS_RUN" -ne 4 ]; then
+  fail "required 4 symlink tests, ran $SYMLINK_TESTS_RUN"
 fi
 
 printf '%s\n' 'uninstall tests passed'
