@@ -385,7 +385,9 @@ impl ChatSession {
 
 pub(crate) fn interrupts_turn(event: &TerminalEvent) -> bool {
     matches!(event, TerminalEvent::Key(key) if is_press(key) &&
-        (key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)))
+        (key.code == KeyCode::Esc
+            || (matches!(key.code, KeyCode::Char('c' | 'C'))
+                && key.modifiers == KeyModifiers::CONTROL)))
 }
 
 pub(crate) fn queues_draft(event: &TerminalEvent, input: &Composer) -> bool {
@@ -482,7 +484,7 @@ pub(crate) fn handle_chat_input(
         *command_selected = 0;
         return None;
     }
-    if control && key.code == KeyCode::Char('c') {
+    if control && matches!(key.code, KeyCode::Char('c' | 'C')) {
         if !input.is_empty() || *show_help {
             input.clear();
             *show_help = false;
@@ -492,9 +494,11 @@ pub(crate) fn handle_chat_input(
         return Some(HomeAction::Quit);
     }
     match key.code {
-        KeyCode::Char('d') if control && input.is_empty() => return Some(HomeAction::Quit),
-        KeyCode::Char('l') if control => return Some(HomeAction::Session(SessionAction::Clear)),
-        KeyCode::Char('t') if control => {
+        KeyCode::Char('d' | 'D') if control && input.is_empty() => return Some(HomeAction::Quit),
+        KeyCode::Char('l' | 'L') if control => {
+            return Some(HomeAction::Session(SessionAction::Clear))
+        }
+        KeyCode::Char('t' | 'T') if control => {
             return Some(HomeAction::Session(SessionAction::Transcript))
         }
         KeyCode::Left if input.is_empty() && !*show_help => return Some(HomeAction::AgentCenter),
@@ -589,7 +593,8 @@ pub(crate) fn handle_overlay_key(
     if !is_press(&key) {
         return None;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C'))
+    {
         return Some(OverlayInput::Cancel);
     }
 
@@ -758,7 +763,9 @@ pub fn select_agent_tui(
         if !is_press(&key) {
             continue;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
             return Ok(None);
         }
 
@@ -2609,6 +2616,189 @@ fn is_quit(input: &str) -> bool {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn press_key(
+        input: &mut Composer,
+        selected: &mut usize,
+        show_help: &mut bool,
+        scroll_offset: &mut usize,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<HomeAction> {
+        handle_chat_input(
+            TerminalEvent::Key(KeyEvent::new(code, modifiers)),
+            input,
+            selected,
+            show_help,
+            scroll_offset,
+            &[],
+            120,
+        )
+    }
+
+    #[test]
+    fn interrupts_turn_recognises_capitalised_control_c_and_escape_presses() {
+        for letter in ['c', 'C'] {
+            let event =
+                TerminalEvent::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL));
+            assert!(interrupts_turn(&event), "{letter}");
+        }
+        assert!(interrupts_turn(&TerminalEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE
+        ))));
+        assert!(!interrupts_turn(&TerminalEvent::Key(KeyEvent::new(
+            KeyCode::Char('C'),
+            KeyModifiers::NONE
+        ))));
+        assert!(!interrupts_turn(&TerminalEvent::Key(KeyEvent::new(
+            KeyCode::Char('C'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT
+        ))));
+        assert!(!interrupts_turn(&TerminalEvent::Key(
+            KeyEvent::new_with_kind(
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Release
+            )
+        )));
+        assert!(!interrupts_turn(&TerminalEvent::Paste("C".into())));
+    }
+
+    #[test]
+    fn capitalised_control_shortcuts_drive_chat_actions_like_lowercase_ones() {
+        let mut selected = 0;
+        let mut help = false;
+        let mut scroll = 0;
+
+        let mut draft = Composer::from("draft");
+        assert_eq!(
+            press_key(
+                &mut draft,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL
+            ),
+            None
+        );
+        assert!(draft.is_empty());
+        assert_eq!(
+            press_key(
+                &mut draft,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL
+            ),
+            Some(HomeAction::Quit)
+        );
+
+        help = true;
+        draft.insert("question");
+        assert_eq!(
+            press_key(
+                &mut draft,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL
+            ),
+            None
+        );
+        assert!(draft.is_empty());
+        assert!(!help);
+
+        assert_eq!(
+            press_key(
+                &mut draft,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('D'),
+                KeyModifiers::CONTROL
+            ),
+            Some(HomeAction::Quit)
+        );
+        let mut nonempty = Composer::from("abc");
+        assert_eq!(
+            press_key(
+                &mut nonempty,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('A'),
+                KeyModifiers::CONTROL
+            ),
+            None
+        );
+        assert_eq!(
+            press_key(
+                &mut nonempty,
+                &mut selected,
+                &mut help,
+                &mut scroll,
+                KeyCode::Char('D'),
+                KeyModifiers::CONTROL
+            ),
+            None
+        );
+        assert_eq!(nonempty.text(), "bc");
+
+        let mut draft = Composer::from("draft");
+        for letter in ['l', 'L'] {
+            assert_eq!(
+                press_key(
+                    &mut draft,
+                    &mut selected,
+                    &mut help,
+                    &mut scroll,
+                    KeyCode::Char(letter),
+                    KeyModifiers::CONTROL
+                ),
+                Some(HomeAction::Session(SessionAction::Clear))
+            );
+        }
+        for letter in ['t', 'T'] {
+            assert_eq!(
+                press_key(
+                    &mut draft,
+                    &mut selected,
+                    &mut help,
+                    &mut scroll,
+                    KeyCode::Char(letter),
+                    KeyModifiers::CONTROL
+                ),
+                Some(HomeAction::Session(SessionAction::Transcript))
+            );
+        }
+        assert_eq!(draft.text(), "draft");
+    }
+
+    #[test]
+    fn overlay_capitalised_control_c_cancels_without_confirming() {
+        let mut overlay = CommandOverlay::new("Title", "hint", vec![OverlayItem::new("one", "")]);
+        for letter in ['c', 'C'] {
+            assert_eq!(
+                handle_overlay_key(
+                    KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL),
+                    &mut overlay
+                ),
+                Some(OverlayInput::Cancel)
+            );
+        }
+        assert_eq!(
+            handle_overlay_key(
+                KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE),
+                &mut overlay
+            ),
+            None
+        );
+        assert_eq!(overlay.selected, 0);
+    }
 
     #[test]
     fn reference_shortcuts_work_with_empty_input_and_preserve_drafts() {

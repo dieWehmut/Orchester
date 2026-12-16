@@ -194,7 +194,9 @@ pub fn run(chat: &mut ChatSession) -> io::Result<Action> {
             continue;
         }
         dirty = true;
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
             return Ok(Action::Back);
         }
         if detail.is_some() {

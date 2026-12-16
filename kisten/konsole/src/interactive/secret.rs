@@ -63,15 +63,24 @@ fn read_secret_from_terminal(out: &mut impl Write) -> io::Result<Option<SecretSt
 }
 
 fn read_masked(out: &mut impl Write) -> io::Result<String> {
+    read_masked_events(out, event::read)
+}
+
+fn read_masked_events(
+    out: &mut impl Write,
+    mut read_event: impl FnMut() -> io::Result<TerminalEvent>,
+) -> io::Result<String> {
     let mut entered = String::new();
     loop {
-        let TerminalEvent::Key(key) = event::read()? else {
+        let TerminalEvent::Key(key) = read_event()? else {
             continue;
         };
         if key.kind == KeyEventKind::Release {
             continue;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C'))
+        {
             return Ok(String::new());
         }
         match key.code {
@@ -84,7 +93,11 @@ fn read_masked(out: &mut impl Write) -> io::Result<String> {
                     out.flush()?;
                 }
             }
-            KeyCode::Char(character) => {
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 entered.push(character);
                 write!(out, "{MASK}")?;
                 out.flush()?;
@@ -97,7 +110,20 @@ fn read_masked(out: &mut impl Write) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyEvent;
     use secrecy::ExposeSecret;
+
+    fn type_masked(keys: impl IntoIterator<Item = KeyEvent>) -> (String, String) {
+        let mut keys = keys.into_iter();
+        let mut out = Vec::new();
+        let entered = read_masked_events(&mut out, || {
+            keys.next()
+                .map(TerminalEvent::Key)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "test keys exhausted"))
+        })
+        .expect("read masked keys");
+        (entered, String::from_utf8(out).expect("mask output"))
+    }
 
     fn read(source: &str) -> Option<String> {
         let mut input = source.as_bytes();
@@ -134,5 +160,48 @@ mod tests {
     #[test]
     fn closed_input_cancels() {
         assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn control_and_alt_chords_are_not_appended_to_a_secret() {
+        let (entered, mask) = type_masked([
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('U'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ]);
+        assert_eq!(entered, "sk");
+        assert_eq!(mask, "**");
+    }
+
+    #[test]
+    fn shifted_characters_backspace_and_release_events_keep_their_secret_editing() {
+        let (entered, _) = type_masked([
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            KeyEvent::new_with_kind(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            ),
+            KeyEvent::new(KeyCode::Char('!'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ]);
+        assert_eq!(entered, "A!");
+    }
+
+    #[test]
+    fn control_c_cancels_even_when_capslock_uppercases_it() {
+        for letter in ['c', 'C'] {
+            let (entered, _) = type_masked([
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL),
+            ]);
+            assert!(entered.is_empty());
+        }
     }
 }

@@ -98,7 +98,7 @@ impl Composer {
     pub(crate) fn search_history(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT);
-        let reverse = ctrl && key.code == KeyCode::Char('r');
+        let reverse = ctrl && matches!(key.code, KeyCode::Char('r' | 'R'));
         let mut search = match self.search.take() {
             Some(search) => search,
             None if reverse => HistorySearch {
@@ -110,13 +110,13 @@ impl Composer {
         };
         let mut before = self.history.len();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('c') if ctrl || key.code == KeyCode::Esc => {
+            KeyCode::Esc | KeyCode::Char('c' | 'C') if ctrl || key.code == KeyCode::Esc => {
                 self.text = search.draft;
                 self.cursor = search.cursor;
                 return true;
             }
             KeyCode::Enter => return true, // accept as a draft, never auto-submit
-            KeyCode::Up | KeyCode::Char('r') if reverse || key.code == KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('r' | 'R') if reverse || key.code == KeyCode::Up => {
                 before = search.index.unwrap_or(before);
             }
             KeyCode::Backspace => {
@@ -314,12 +314,12 @@ impl Composer {
         let alt = key.modifiers.contains(KeyModifiers::ALT)
             && !key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Char('b') if alt => self.cursor = self.word_left(),
-            KeyCode::Char('f') if alt => self.cursor = self.word_right(),
-            KeyCode::Char('b') if control => self.cursor = self.previous(),
-            KeyCode::Char('f') if control => self.cursor = self.next(),
-            KeyCode::Char('p') if control => self.recall(true),
-            KeyCode::Char('n') if control => self.recall(false),
+            KeyCode::Char('b' | 'B') if alt => self.cursor = self.word_left(),
+            KeyCode::Char('f' | 'F') if alt => self.cursor = self.word_right(),
+            KeyCode::Char('b' | 'B') if control => self.cursor = self.previous(),
+            KeyCode::Char('f' | 'F') if control => self.cursor = self.next(),
+            KeyCode::Char('p' | 'P') if control => self.recall(true),
+            KeyCode::Char('n' | 'N') if control => self.recall(false),
             KeyCode::Left => {
                 self.cursor = if control {
                     self.word_left()
@@ -334,17 +334,17 @@ impl Composer {
                     self.next()
                 }
             }
-            KeyCode::Home | KeyCode::Char('a') if key.code == KeyCode::Home || control => {
+            KeyCode::Home | KeyCode::Char('a' | 'A') if key.code == KeyCode::Home || control => {
                 self.cursor = self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1);
             }
-            KeyCode::End | KeyCode::Char('e') if key.code == KeyCode::End || control => {
+            KeyCode::End | KeyCode::Char('e' | 'E') if key.code == KeyCode::End || control => {
                 self.cursor += self.text[self.cursor..]
                     .find('\n')
                     .unwrap_or(self.text.len() - self.cursor);
             }
             KeyCode::Up => self.vertical(true, width),
             KeyCode::Down => self.vertical(false, width),
-            KeyCode::Backspace | KeyCode::Char('h')
+            KeyCode::Backspace | KeyCode::Char('h' | 'H')
                 if key.code == KeyCode::Backspace || control =>
             {
                 let start = if control && key.code == KeyCode::Backspace || alt {
@@ -356,7 +356,7 @@ impl Composer {
                 self.cursor = start;
                 self.history_index = None;
             }
-            KeyCode::Delete | KeyCode::Char('d')
+            KeyCode::Delete | KeyCode::Char('d' | 'D')
                 if key.code == KeyCode::Delete || control || alt =>
             {
                 let end = if (control && key.code == KeyCode::Delete) || alt {
@@ -367,21 +367,21 @@ impl Composer {
                 self.text.replace_range(self.cursor..end, "");
                 self.history_index = None;
             }
-            KeyCode::Char('w') if control => {
+            KeyCode::Char('w' | 'W') if control => {
                 let start = self.word_left();
                 self.killed = self.text.drain(start..self.cursor).collect();
                 self.cursor = start;
                 self.history_index = None;
             }
-            KeyCode::Char('u') if control => {
+            KeyCode::Char('u' | 'U') if control => {
                 // Preserve the established way to replace a recalled multiline
                 // draft while retaining any suffix to the right of the caret.
                 self.killed = self.text.drain(..self.cursor).collect();
                 self.cursor = 0;
                 self.history_index = None;
             }
-            KeyCode::Char('y') if control => self.insert(&self.killed.clone()),
-            KeyCode::Char('k') if control => {
+            KeyCode::Char('y' | 'Y') if control => self.insert(&self.killed.clone()),
+            KeyCode::Char('k' | 'K') if control => {
                 let end = self.cursor
                     + self.text[self.cursor..]
                         .find('\n')
@@ -397,7 +397,7 @@ impl Composer {
             {
                 self.insert("\n")
             }
-            KeyCode::Char('j') if control => self.insert("\n"),
+            KeyCode::Char('j' | 'J') if control => self.insert("\n"),
             KeyCode::Char(ch)
                 if !control
                     && (!key.modifiers.contains(KeyModifiers::ALT)
@@ -641,5 +641,75 @@ mod tests {
         assert_eq!(input.text(), "请检查 @\"src/备注 说明.md\" ");
         assert_eq!(Composer::from("name@example.com").mention_query(), None);
         assert_eq!(Composer::from("@").mention_query(), Some(""));
+    }
+
+    #[test]
+    fn capitalised_control_shortcuts_edit_and_search_like_lowercase_ones() {
+        let mut input = Composer::from("alpha beta");
+        key(&mut input, KeyCode::Char('B'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor(), 9);
+        key(&mut input, KeyCode::Char('F'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor(), input.text().len());
+        key(&mut input, KeyCode::Char('A'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor(), 0);
+        key(&mut input, KeyCode::Char('E'), KeyModifiers::CONTROL);
+        assert_eq!(input.cursor(), input.text().len());
+        key(&mut input, KeyCode::Char('U'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "");
+        key(&mut input, KeyCode::Char('Y'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "alpha beta");
+
+        let mut editor = Composer::default();
+        for line in ["first", "second"] {
+            editor.insert(line);
+            editor.remember_submission();
+            editor.clear();
+        }
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL)));
+        assert_eq!(editor.text(), "second");
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::CONTROL)));
+        assert_eq!(editor.text(), "first");
+        assert!(editor.search_history(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL)));
+        assert_eq!(editor.text(), "");
+        assert!(editor.search_label().is_none());
+    }
+
+    #[test]
+    fn capitalised_kill_history_and_word_shortcuts_match_lowercase_behaviour() {
+        let mut input = Composer::from("alpha beta");
+        key(&mut input, KeyCode::Char('B'), KeyModifiers::ALT);
+        assert_eq!(input.cursor(), 6);
+        key(&mut input, KeyCode::Char('F'), KeyModifiers::ALT);
+        assert_eq!(input.cursor(), 10);
+
+        key(&mut input, KeyCode::Char('W'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "alpha ");
+        key(&mut input, KeyCode::Char('H'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "alpha");
+        key(&mut input, KeyCode::Char('A'), KeyModifiers::CONTROL);
+        key(&mut input, KeyCode::Char('D'), KeyModifiers::CONTROL);
+        assert_eq!(input.text(), "lpha");
+
+        let mut lines = Composer::from("keep\ncut\ntail");
+        key(&mut lines, KeyCode::Char('A'), KeyModifiers::CONTROL);
+        key(&mut lines, KeyCode::Char('K'), KeyModifiers::CONTROL);
+        assert_eq!(lines.text(), "keep\ncut\n");
+        key(&mut lines, KeyCode::Char('J'), KeyModifiers::CONTROL);
+        assert_eq!(lines.text(), "keep\ncut\n\n");
+
+        let mut editor = Composer::default();
+        for line in ["first", "second"] {
+            editor.insert(line);
+            editor.remember_submission();
+            editor.clear();
+        }
+        key(&mut editor, KeyCode::Char('P'), KeyModifiers::CONTROL);
+        assert_eq!(editor.text(), "second");
+        key(&mut editor, KeyCode::Char('P'), KeyModifiers::CONTROL);
+        assert_eq!(editor.text(), "first");
+        key(&mut editor, KeyCode::Char('N'), KeyModifiers::CONTROL);
+        assert_eq!(editor.text(), "second");
+        key(&mut editor, KeyCode::Char('N'), KeyModifiers::CONTROL);
+        assert_eq!(editor.text(), "");
     }
 }
