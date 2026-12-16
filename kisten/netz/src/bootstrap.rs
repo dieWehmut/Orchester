@@ -88,6 +88,13 @@ impl ServerContext {
         self.paths.as_ref()
     }
 
+    /// Replace the session store, for example an embedded deployment or test
+    /// that needs an explicit lifetime or clock.
+    pub fn with_session_store(mut self, sessions: Arc<SessionStore>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
     /// Override provider locations for an embedded deployment or isolated checks.
     pub fn with_agent_activity_roots(mut self, roots: crate::AgentActivityRoots) -> Self {
         self.agent_activity = crate::agent_activity::AgentActivityStore::new(roots);

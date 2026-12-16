@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     Json,
 };
 use cookie::{Cookie, SameSite};
@@ -71,9 +71,26 @@ pub enum SessionStoreError {
     Entropy,
 }
 
-#[derive(Debug)]
+/// Sessions slide forward by one full TTL once they reach the second half of
+/// their lifetime, so active use keeps a session alive while inactivity still
+/// expires it.
+type SessionClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionStore")
+            .field("ttl", &self.ttl)
+            .field("renewal_window", &self.renewal_window)
+            .field("sessions", &self.sessions)
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct SessionStore {
     ttl: Duration,
+    renewal_window: Duration,
+    clock: SessionClock,
     sessions: Mutex<HashMap<[u8; 32], StoredSession>>,
 }
 
@@ -85,16 +102,31 @@ struct StoredSession {
 
 impl SessionStore {
     pub fn new(ttl: Duration) -> Self {
+        Self::with_clock(ttl, SystemTime::now)
+    }
+
+    /// Build a store with an explicit clock so expiry and sliding renewal can
+    /// be verified without waiting for wall-clock time.
+    pub fn with_clock(
+        ttl: Duration,
+        clock: impl Fn() -> SystemTime + Send + Sync + 'static,
+    ) -> Self {
         Self {
             ttl,
+            renewal_window: ttl / 2,
+            clock: Arc::new(clock),
             sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn now(&self) -> SystemTime {
+        (self.clock)()
     }
 
     pub fn issue(&self) -> Result<SessionBootstrap, SessionStoreError> {
         let session_cookie = random_token()?;
         let csrf_token = csrf_for_cookie(&session_cookie);
-        let expires_at = SystemTime::now() + self.ttl;
+        let expires_at = self.now() + self.ttl;
         let session_hash = digest(&session_cookie);
         let csrf_hash = digest(&csrf_token);
         self.sessions.lock().expect("session store lock").insert(
@@ -112,21 +144,51 @@ impl SessionStore {
         })
     }
 
-    /// Reuse a live browser session without rotating its shared cookie or
-    /// extending its lifetime. Only hashes remain in the store.
+    /// Slide a live session toward `now + ttl` once it has entered its renewal
+    /// window. Returns the extended expiry in Unix seconds when the session was
+    /// extended. Unknown, expired and not-yet-due sessions are left alone
+    /// (expired entries are pruned); this never creates a new session.
+    pub fn renew(&self, session_cookie: &str) -> Option<u64> {
+        let hash = digest(session_cookie);
+        let now = self.now();
+        let mut sessions = self.sessions.lock().expect("session store lock");
+        let expired = match sessions.get_mut(&hash) {
+            Some(session) if now < session.expires_at => {
+                return slide(now, self.ttl, self.renewal_window, session);
+            }
+            Some(_) => true,
+            None => return None,
+        };
+        if expired {
+            sessions.remove(&hash);
+        }
+        None
+    }
+
+    /// Reuse a live browser session without rotating its shared cookie. A
+    /// session that already entered its renewal window slides forward, so a
+    /// reload or bootstrap keeps an active session alive; expired sessions are
+    /// pruned and never revived. Only hashes remain in the store.
     pub fn bootstrap_existing(&self, session_cookie: &str) -> Option<SessionBootstrap> {
         let hash = digest(session_cookie);
+        let now = self.now();
         let mut sessions = self.sessions.lock().expect("session store lock");
-        let stored = *sessions.get(&hash)?;
-        if SystemTime::now() >= stored.expires_at {
+        let expired = match sessions.get_mut(&hash) {
+            Some(session) if now < session.expires_at => {
+                let _ = slide(now, self.ttl, self.renewal_window, session);
+                return Some(SessionBootstrap {
+                    session_cookie: session_cookie.to_owned(),
+                    csrf_token: csrf_for_cookie(session_cookie),
+                    expires_at: unix_seconds(session.expires_at),
+                });
+            }
+            Some(_) => true,
+            None => return None,
+        };
+        if expired {
             sessions.remove(&hash);
-            return None;
         }
-        Some(SessionBootstrap {
-            session_cookie: session_cookie.to_owned(),
-            csrf_token: csrf_for_cookie(session_cookie),
-            expires_at: unix_seconds(stored.expires_at),
-        })
+        None
     }
 
     pub fn validate(&self, session_cookie: &str, csrf_token: &str) -> bool {
@@ -137,9 +199,10 @@ impl SessionStore {
     /// CSRF token to a URL. Mutations must additionally call `validate`.
     pub fn validate_cookie(&self, session_cookie: &str) -> bool {
         let hash = digest(session_cookie);
+        let now = self.now();
         let mut sessions = self.sessions.lock().expect("session store lock");
         match sessions.get(&hash) {
-            Some(session) if SystemTime::now() < session.expires_at => true,
+            Some(session) if now < session.expires_at => true,
             Some(_) => {
                 sessions.remove(&hash);
                 false
@@ -155,12 +218,13 @@ impl SessionStore {
     ) -> Result<(), SessionStoreError> {
         let session_hash = digest(session_cookie);
         let csrf_hash = digest(csrf_token);
+        let now = self.now();
         let mut sessions = self.sessions.lock().expect("session store lock");
         let Some(session) = sessions.get(&session_hash).copied() else {
             return Err(SessionStoreError::UnknownSession);
         };
-        if SystemTime::now() >= session.expires_at || session.csrf_hash != csrf_hash {
-            if SystemTime::now() >= session.expires_at {
+        if now >= session.expires_at || session.csrf_hash != csrf_hash {
+            if now >= session.expires_at {
                 sessions.remove(&session_hash);
             }
             return Err(SessionStoreError::UnknownSession);
@@ -175,6 +239,24 @@ impl SessionStore {
             .remove(&digest(session_cookie))
             .is_some()
     }
+}
+
+fn slide(
+    now: SystemTime,
+    ttl: Duration,
+    renewal_window: Duration,
+    session: &mut StoredSession,
+) -> Option<u64> {
+    let remaining = session.expires_at.duration_since(now).unwrap_or_default();
+    if remaining > renewal_window {
+        return None;
+    }
+    let extended = now.checked_add(ttl)?;
+    if extended <= session.expires_at {
+        return None;
+    }
+    session.expires_at = extended;
+    Some(unix_seconds(extended))
 }
 
 pub async fn session_bootstrap_handler(
@@ -222,11 +304,7 @@ fn issue_session_response(
             .issue()
             .map_err(|_| api_error_response(ApiErrorCode::Unavailable, request_id))?,
     };
-    let cookie = Cookie::build((SESSION_COOKIE_NAME, issued.session_cookie))
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .path("/")
-        .build();
+    let cookie = build_session_cookie(&issued.session_cookie);
     let mut headers = no_store_headers();
     headers.insert(
         header::SET_COOKIE,
@@ -279,6 +357,23 @@ pub async fn session_revoke_handler(
     } else {
         Err(api_error_response(ApiErrorCode::Forbidden, request_id))
     }
+}
+
+/// Build the `Set-Cookie` value for a live session. Renewal re-emits the same
+/// opaque cookie with the same attributes the bootstrap response uses.
+pub(crate) fn session_cookie_header(session_cookie: &str) -> Option<HeaderValue> {
+    build_session_cookie(session_cookie)
+        .to_string()
+        .parse()
+        .ok()
+}
+
+fn build_session_cookie(session_cookie: &str) -> Cookie<'static> {
+    Cookie::build((SESSION_COOKIE_NAME, session_cookie.to_owned()))
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .path("/")
+        .build()
 }
 
 fn random_token() -> Result<String, SessionStoreError> {

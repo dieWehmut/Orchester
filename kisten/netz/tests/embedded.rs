@@ -1,10 +1,14 @@
 #![cfg(feature = "static-files")]
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use futures::StreamExt;
 use orchester_anwendung::OrchesterPaths;
-use orchester_netz::EmbeddedServer;
+use orchester_netz::{EmbeddedServer, SessionStore};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
@@ -45,6 +49,11 @@ async fn start(assets: &Assets) -> EmbeddedServer {
 }
 
 async fn authenticate(client: &Client, server: &EmbeddedServer) -> (String, String) {
+    let (cookie, csrf, _) = authenticate_session(client, server).await;
+    (cookie, csrf)
+}
+
+async fn authenticate_session(client: &Client, server: &EmbeddedServer) -> (String, String, u64) {
     let launch = server.launch_url();
     let token = launch
         .split("#fragment_token=")
@@ -66,7 +75,30 @@ async fn authenticate(client: &Client, server: &EmbeddedServer) -> (String, Stri
         .unwrap()
         .to_owned();
     let session: Value = response.json().await.unwrap();
-    (cookie, session["csrf_token"].as_str().unwrap().to_owned())
+    (
+        cookie,
+        session["csrf_token"].as_str().unwrap().to_owned(),
+        session["expires_at"].as_u64().unwrap(),
+    )
+}
+
+fn desktop_clock() -> (
+    Arc<Mutex<SystemTime>>,
+    impl Fn() -> SystemTime + Send + Sync + 'static,
+) {
+    let clock = Arc::new(Mutex::new(UNIX_EPOCH + Duration::from_secs(1_700_000_000)));
+    let reader = Arc::clone(&clock);
+    (clock, move || *reader.lock().expect("desktop clock"))
+}
+
+async fn start_with_sessions(assets: &Assets, sessions: Arc<SessionStore>) -> EmbeddedServer {
+    EmbeddedServer::start_with_session_store(
+        OrchesterPaths::new(assets.0.join("home"), assets.0.join("workspace")),
+        assets.0.clone(),
+        sessions,
+    )
+    .await
+    .expect("start embedded server")
 }
 
 #[tokio::test]
@@ -270,7 +302,12 @@ async fn embedded_runtime_rejects_unauthenticated_cross_origin_and_replayed_requ
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    for origin in ["https://attacker.example", "null", "http://127.0.0.1:1"] {
+    for origin in [
+        "https://attacker.example",
+        "null",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:4173",
+    ] {
         assert_eq!(
             client
                 .get(format!("{}/api/v1/agents", server.origin()))
@@ -339,6 +376,231 @@ async fn embedded_runtime_rejects_unauthenticated_cross_origin_and_replayed_requ
         StatusCode::UNAUTHORIZED
     );
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn authenticated_requests_slide_the_desktop_session_near_expiry() {
+    let assets = Assets::new();
+    let (clock, now) = desktop_clock();
+    let ttl = Duration::from_secs(8 * 60 * 60);
+    let sessions = Arc::new(SessionStore::with_clock(ttl, now));
+    let mut server = start_with_sessions(&assets, sessions).await;
+    let client = Client::new();
+    let (cookie, csrf, expires_at) = authenticate_session(&client, &server).await;
+    assert_eq!(expires_at, 1_700_000_000 + 8 * 60 * 60);
+
+    // Near expiry, unauthenticated and forged-cookie requests are rejected
+    // without receiving a session cookie or extending any session.
+    *clock.lock().unwrap() = UNIX_EPOCH + Duration::from_secs(expires_at - 30);
+    for cookie_header in [None, Some("orchester_session=forged")] {
+        let mut request = client.get(format!("{}/api/v1/session", server.origin()));
+        if let Some(value) = cookie_header {
+            request = request.header("cookie", value);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers().get("set-cookie").is_none());
+    }
+
+    // An authenticated same-origin request slides the session and re-emits the
+    // same HTTP-only cookie with the new expiry.
+    let response = client
+        .get(format!("{}/api/v1/session", server.origin()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookie = response.headers()["set-cookie"].to_str().unwrap();
+    assert!(set_cookie.starts_with(&format!("{cookie};")));
+    assert!(set_cookie.contains("HttpOnly"));
+    let renewed: Value = response.json().await.unwrap();
+    let renewed_expiry = expires_at - 30 + 8 * 60 * 60;
+    assert_eq!(renewed["expires_at"].as_u64(), Some(renewed_expiry));
+    assert_eq!(renewed["csrf_token"].as_str(), Some(csrf.as_str()));
+
+    // Past the original expiry the slid session still authenticates.
+    *clock.lock().unwrap() = UNIX_EPOCH + Duration::from_secs(expires_at + 10);
+    let response = client
+        .get(format!("{}/api/v1/agents", server.origin()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    drop(client);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unauthenticated_and_expired_sessions_are_not_revived_by_the_boundary() {
+    let assets = Assets::new();
+    let (clock, now) = desktop_clock();
+    let sessions = Arc::new(SessionStore::with_clock(
+        Duration::from_secs(8 * 60 * 60),
+        now,
+    ));
+    let mut server = start_with_sessions(&assets, sessions.clone()).await;
+    let client = Client::new();
+
+    // Public bootstrap reads never mint or advertise a session.
+    for path in ["health", "bootstrap"] {
+        let response = client
+            .get(format!("{}/api/v1/{path}", server.origin()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get("set-cookie").is_none());
+    }
+
+    let (cookie, _, expires_at) = authenticate_session(&client, &server).await;
+    *clock.lock().unwrap() = UNIX_EPOCH + Duration::from_secs(expires_at + 1);
+    for path in ["agents", "session"] {
+        let response = client
+            .get(format!("{}/api/v1/{path}", server.origin()))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert!(response.headers().get("set-cookie").is_none());
+    }
+    assert!(sessions.bootstrap_existing(&cookie).is_none());
+    assert_eq!(sessions.renew(&cookie), None);
+    drop(client);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dev_frontend_origin_is_scoped_to_explicit_development_servers() {
+    let assets = Assets::new();
+    let dev_origin = "http://127.0.0.1:4173";
+    let mut dev = EmbeddedServer::start_for_dev(
+        OrchesterPaths::new(assets.0.join("home"), assets.0.join("workspace")),
+        dev_origin,
+    )
+    .await
+    .expect("start dev server");
+    assert!(dev
+        .launch_url()
+        .starts_with("http://127.0.0.1:4173/#fragment_token="));
+    let client = Client::new();
+    let endpoint = format!("{}/api/v1/schedules", dev.origin());
+
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, &endpoint)
+        .header("origin", dev_origin)
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "content-type, x-csrf-token",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight.headers()["access-control-allow-origin"],
+        dev_origin
+    );
+    assert_eq!(
+        preflight.headers()["access-control-allow-credentials"],
+        "true"
+    );
+
+    // Unauthenticated mutations are rejected, with CORS headers on the error.
+    let response = client
+        .post(&endpoint)
+        .header("origin", dev_origin)
+        .header("sec-fetch-site", "same-site")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        dev_origin
+    );
+
+    let token = dev
+        .launch_url()
+        .split("#fragment_token=")
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let response = client
+        .post(format!("{}/api/v1/auth/fragment", dev.origin()))
+        .header("origin", dev_origin)
+        .header("sec-fetch-site", "same-site")
+        .json(&json!({"schema_version": 1, "fragment_token": token}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let session: Value = response.json().await.unwrap();
+    let csrf = session["csrf_token"].as_str().unwrap().to_owned();
+
+    let response = client
+        .get(format!("{}/api/v1/agents", dev.origin()))
+        .header("origin", dev_origin)
+        .header("sec-fetch-site", "same-site")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        dev_origin
+    );
+
+    let response = client
+        .get(format!("{}/api/v1/agents", dev.origin()))
+        .header("origin", "http://127.0.0.1:4174")
+        .header("sec-fetch-site", "same-site")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let body = json!({"name":"Dev schedule","prompt":"Local check","enabled":false,"first_run_at":1800000000,"interval_seconds":null});
+    let response = client
+        .post(&endpoint)
+        .header("origin", dev_origin)
+        .header("sec-fetch-site", "same-site")
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    drop(client);
+    dev.shutdown().await.unwrap();
+
+    // The same Vite origin is rejected when the server was not started for dev.
+    let mut embedded = start(&assets).await;
+    let client = Client::new();
+    let response = client
+        .get(format!("{}/api/v1/agents", embedded.origin()))
+        .header("origin", dev_origin)
+        .header("cookie", "orchester_session=forged")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    drop(client);
+    embedded.shutdown().await.unwrap();
 }
 
 #[tokio::test]

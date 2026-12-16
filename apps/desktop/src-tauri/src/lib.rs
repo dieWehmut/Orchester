@@ -128,19 +128,36 @@ pub fn run() -> tauri::Result<()> {
         ])
         .setup(|app| {
             let paths = runtime::desktop_paths()?;
-            let assets = runtime::web_assets(app.path().resource_dir()?)?;
-            let server = tauri::async_runtime::block_on(EmbeddedServer::start(paths, assets))?;
-            let origin: tauri::Url = server.origin().parse()?;
-            let launch_url = server.launch_url().parse()?;
-            app.add_capability(runtime::window_capability(&origin))?;
+            // `tauri dev` uses the checked-in Vite dev server (`build.devUrl`)
+            // and only needs the embedded runtime for the authenticated API.
+            // Bundled builds keep serving the packaged web assets from the
+            // embedded origin.
+            let dev_frontend = runtime::dev_frontend_url(app.config().build.dev_url.as_ref());
+            let server = if let Some(dev_frontend) = &dev_frontend {
+                tauri::async_runtime::block_on(EmbeddedServer::start_for_dev(
+                    paths,
+                    dev_frontend.as_str(),
+                ))?
+            } else {
+                let assets = runtime::web_assets(app.path().resource_dir()?)?;
+                tauri::async_runtime::block_on(EmbeddedServer::start(paths, assets))?
+            };
+            let api_origin: tauri::Url = server.origin().parse()?;
+            let frontend_origin = runtime::frontend_origin(dev_frontend.as_ref(), &api_origin);
+            let launch_url: tauri::Url = server.launch_url().parse()?;
+            app.add_capability(runtime::window_capability(&frontend_origin))?;
             app.manage(Mutex::new(Some(server)));
 
             let mut config = app.config().app.windows[0].clone();
             config.url = WebviewUrl::External(launch_url);
-            WebviewWindowBuilder::from_config(app, &config)?
-                .on_navigation(move |url| runtime::navigation_allowed(&origin, url))
-                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .build()?;
+            let mut builder = WebviewWindowBuilder::from_config(app, &config)?
+                .on_navigation(move |url| runtime::navigation_allowed(&frontend_origin, url))
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            if dev_frontend.is_some() {
+                builder =
+                    builder.initialization_script(runtime::dev_api_bridge_script(&api_origin));
+            }
+            builder.build()?;
 
             // The chrome and the tray both act on the window the runtime just
             // built, so they run after it exists rather than before.
