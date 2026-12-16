@@ -166,6 +166,17 @@ ${loopback?'<a class="pair" href="/pairing">打开本机配对页</a><span class
 </html>
 `;
 }
+function capture(limit) {
+  const chunks=[];let size=0,overflow=false;
+  return {
+    push(chunk){
+      if(overflow)return;
+      if(size+chunk.length>limit){overflow=true;chunks.length=0;return}
+      size+=chunk.length;chunks.push(chunk);
+    },
+    text(){return overflow?'':Buffer.concat(chunks).toString('utf8')},
+  };
+}
 export function forward(req,session,app,links,head) {
   const spec=routes[app], ws=head!==undefined;
   const fail=code=>{
@@ -201,11 +212,28 @@ export function forward(req,session,app,links,head) {
       if(typeof req.headers[name]==='string')headers[name]=req.headers[name];
     }
   }
+  const pairing=req.method==='POST' && req.url.split('?')[0]===spec.prefix+'pair';
+  const pairRequest=pairing?capture(4096):null;
+  if(pairing)req.on('data',chunk=>pairRequest.push(chunk));
   let connected=false;
   const pipe=request({hostname:'127.0.0.1',port:spec.target,path:req.url,method:req.method,headers,
      agent:false,timeout:90000},res=>{
     if(ws){res.resume();return fail(502)}
-    if(req.method==='POST' && req.url.split('?')[0]===spec.prefix+'pair' && res.statusCode>=200 && res.statusCode<300) consumePairing(app);
+    const replyPair=pairing && res.statusCode>=200 && res.statusCode<300;
+    if(replyPair)consumePairing(app);
+    const replyBody=replyPair?capture(65536):null;
+    if(replyBody){
+      res.on('data',chunk=>replyBody.push(chunk));
+      let recorded=false;
+      const remember=()=>{
+        if(recorded)return;recorded=true;
+        let code,info;
+        try{code=JSON.parse(pairRequest.text())?.code}catch{}
+        try{info=JSON.parse(replyBody.text())}catch{}
+        consumePairing(app,code,info?.invitationExpiresAt ?? info?.expires_at);
+      };
+      res.on('end',remember);res.on('close',remember);
+    }
     const reply={'cache-control':'no-store','x-content-type-options':'nosniff'};
     for(const h of ['content-length','content-type','retry-after','content-encoding']) if(res.headers[h])reply[h]=res.headers[h];
     session.writeHead(res.statusCode,reply);

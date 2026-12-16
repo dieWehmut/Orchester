@@ -1,14 +1,65 @@
 // Local desktop settings surface. Keep credentials off the unauthenticated LAN routes.
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
-import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import qrcode from 'qrcode-generator';
 
 const ports = new Map(Object.entries({Orchester:7337, Entwurf:48124, Sandkasten:18082, Selbstlauf:48921}));
-const secrets = new Map(), used = new Set(), pending = new Set();
+const secrets = new Map(), used = new Set(), records = new Map(), pending = new Set();
 const template = readFileSync(new URL('pairing.html', import.meta.url), 'utf8');
+
+// Used invitations survive gateway restarts as SHA-256 digests of
+// (app, code, invitation expiry). The raw pairing code is never persisted.
+function usedStateFile() {
+  const base = process.env.XDG_STATE_HOME
+    ? join(process.env.XDG_STATE_HOME, 'orchester-lan')
+    : process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, 'Orchester-LAN')
+      : join(homedir(), '.local', 'state', 'orchester-lan');
+  return join(base, 'pairing-used.json');
+}
+function normalizeExpiry(value) {
+  const n = typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) return;
+  return n < 100000000000 ? n * 1000 : n;
+}
+function invitationDigest(app, code, expiresAt) {
+  const expiry = normalizeExpiry(expiresAt);
+  if (!ports.has(app) || typeof code !== 'string' || !expiry) return;
+  const normalized = code.trim().toLowerCase();
+  if (!normalized || normalized.length > 128) return;
+  return createHash('sha256').update(app + '\0' + normalized + '\0' + expiry).digest('hex');
+}
+function loadUsedRecords() {
+  records.clear();
+  try {
+    const parsed = JSON.parse(readFileSync(usedStateFile(), 'utf8'));
+    const entries = parsed && typeof parsed === 'object' && parsed.used &&
+      typeof parsed.used === 'object' && !Array.isArray(parsed.used) ? parsed.used : {};
+    for (const [digest, app] of Object.entries(entries))
+      if (/^[0-9a-f]{64}$/.test(digest) && ports.has(app) && app !== 'Sandkasten') records.set(app, digest);
+  } catch { /* Missing or unreadable state counts as unused and stays untouched. */ }
+}
+function saveUsedRecords() {
+  let temp;
+  try {
+    const file = usedStateFile(), dir = dirname(file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(dir, 0o700); } catch {}
+    temp = join(dir, '.pairing-used.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp');
+    const body = JSON.stringify({ version: 1, used: Object.fromEntries([...records].map(([app, digest]) => [digest, app])) }) + '\n';
+    writeFileSync(temp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try { chmodSync(temp, 0o600); } catch {}
+    renameSync(temp, file);
+    temp = undefined;
+  } catch { /* Any failure keeps the previous state file and leaves pairing in memory. */ }
+  finally { if (temp) try { unlinkSync(temp); } catch {} }
+}
+loadUsedRecords();
 
 export function localPanel(req, app) {
   return ports.has(app) && req.socket.remoteAddress === '127.0.0.1' &&
@@ -48,8 +99,13 @@ function worker(app,renew) {
     child.stdin.end('orchester-local-panel-v1\n');
   });
 }
-export function consumePairing(app) {
-  if (ports.has(app) && app!=='Sandkasten') used.add(app);
+export function consumePairing(app, code, expiresAt) {
+  if (!ports.has(app) || app === 'Sandkasten') return;
+  used.add(app);
+  const digest = invitationDigest(app, code, expiresAt);
+  if (!digest) return;
+  records.set(app, digest);
+  saveUsedRecords();
 }
 export function nativePanel(req) {
   // Browsers cannot send this header cross-origin without preflight.
@@ -89,7 +145,7 @@ export async function servePanel(req,res,app,links,online,readPanel=worker) {
       return reply(200,await checkDesktop(app));
     }catch(error){return reply(503,{error:error.message==='no_release'?'no_release':'offline'})}
   }
-  if(req.url==='/pairing/state')return reply(200,{online,used:used.has(app),...(native?{
+  if(req.url==='/pairing/state')return reply(200,{online,used:used.has(app)||records.has(app),...(native?{
     app,port:ports.get(app),ips,wifi:links.filter(n=>n.wifi && ips.includes(n.address)).map(n=>n.address),
   }:{})});
   if(!['/pairing/show','/pairing/renew'].includes(req.url))return reply(404,{});
@@ -105,11 +161,15 @@ export async function servePanel(req,res,app,links,online,readPanel=worker) {
     const now=Date.now();
     if(info.expired||info.expiresAt<=now)return reply(410,{error:'expired'});
     const payload=buildPayload(app,ip,info.code,info.expiresAt,now);
+    if(!renew && records.has(app)) {
+      if(records.get(app)===invitationDigest(app,payload.code,payload.expiresAt))return reply(410,{error:'used'});
+      records.delete(app);saveUsedRecords();
+    }
     const qr=qrcode(0,'M');
     qr.addData(JSON.stringify(payload),'Byte');qr.make();
     const n=qr.getModuleCount(),cells=[];
     for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(qr.isDark(i,j))cells.push(i*n+j);
-    if(renew)used.delete(app);
+    if(renew){used.delete(app);if(records.delete(app))saveUsedRecords();}
     return reply(200,{code:payload.code,expiresAt:payload.expiresAt,n,cells});
   }catch{return reply(503,{error:'offline'})}
   finally{pending.delete(app)}

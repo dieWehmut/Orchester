@@ -1,8 +1,20 @@
 // Contract tests for the loopback-only pairing panel and the QR payload builder.
 // Fixed clock and plain request stubs. No sockets, desktop services or live QR needed.
-import test from 'node:test';
+import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
-import {localPanel,buildPayload,servePanel} from './pairing.mjs';
+import {createHash} from 'node:crypto';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+// Keep persisted invitation state out of the real user state directory.
+const stateRoot=mkdtempSync(join(tmpdir(),'orchester-lan-test-'));
+process.env.XDG_STATE_HOME=stateRoot;
+const laneStateDir=join(stateRoot,'orchester-lan');
+const stateFile=join(laneStateDir,'pairing-used.json');
+const resetState=()=>rmSync(laneStateDir,{recursive:true,force:true});
+after(()=>rmSync(stateRoot,{recursive:true,force:true}));
+const {localPanel,buildPayload,servePanel,consumePairing}=await import('./pairing.mjs');
 
 const ports={Orchester:7337,Entwurf:48124,Sandkasten:18082,Selbstlauf:48921};
 const codes={Orchester:'0123456789ab',Entwurf:'012345',Sandkasten:'0123456789abcdef'.repeat(4),Selbstlauf:'012345'};
@@ -149,5 +161,188 @@ test('a legacy Entwurf host needs explicit migration without leaking stale codes
     });
     assert.equal(status,statusCode);
     assert.deepEqual(body,{error:expected});
+  }
+});
+
+const EXP=Math.ceil((Date.now()+300000)/1000)*1000;
+const NEW_CODE='fedcba987654', NEW_EXP=EXP+60000;
+const digestOf=(app,code,expiresAt)=>createHash('sha256').update(app+'\0'+code+'\0'+expiresAt).digest('hex');
+const fixed=(code,expiresAt=EXP)=>async()=>({code,expiresAt});
+let freshCount=0;
+const freshPairing=()=>import('./pairing.mjs?fresh='+(++freshCount));
+async function panelWith(module,request,readPanel,online=false){
+  let status, body;
+  const response={writeHead(value){status=value},end(json){body=JSON.parse(json)}};
+  await module.servePanel(request,response,'Orchester',[{address:IP,wifi:true}],online,readPanel);
+  return {status,body};
+}
+
+test('a used invitation stays blocked after the pairing module state is rebuilt',async()=>{
+  resetState();
+  const first=await freshPairing();
+  const shown=await panelWith(first,desktop('/pairing/show'),fixed(codes.Orchester));
+  assert.equal(shown.status,200);
+  assert.equal(shown.body.code,codes.Orchester);
+  first.consumePairing('Orchester',codes.Orchester,EXP);
+  const raw=readFileSync(stateFile,'utf8');
+  assert.ok(!raw.includes(codes.Orchester),'raw pairing code must not be persisted');
+  assert.deepEqual(JSON.parse(raw),{version:1,used:{[digestOf('Orchester',codes.Orchester,EXP)]:'Orchester'}});
+  if(process.platform!=='win32'){
+    assert.equal(statSync(laneStateDir).mode & 0o777,0o700);
+    assert.equal(statSync(stateFile).mode & 0o777,0o600);
+  }
+  const restarted=await freshPairing();
+  const blocked=await panelWith(restarted,desktop('/pairing/show'),fixed(codes.Orchester));
+  assert.equal(blocked.status,410);
+  assert.deepEqual(blocked.body,{error:'used'});
+  const state=await panelWith(restarted,desktop('/pairing/state'),fixed(codes.Orchester));
+  assert.equal(state.status,200);
+  assert.equal(state.body.used,true);
+});
+
+test('renew clears a used invitation and makes the rotated code usable',async()=>{
+  resetState();
+  const first=await freshPairing();
+  first.consumePairing('Orchester',codes.Orchester,EXP);
+  const restarted=await freshPairing();
+  assert.equal((await panelWith(restarted,desktop('/pairing/show'),fixed(codes.Orchester))).status,410);
+  const renewed=await panelWith(restarted,desktop('/pairing/renew'),async(app,renew)=>{
+    assert.equal(app,'Orchester');assert.equal(renew,true);
+    return {code:NEW_CODE,expiresAt:NEW_EXP};
+  });
+  assert.equal(renewed.status,200);
+  assert.equal(renewed.body.code,NEW_CODE);
+  assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),{version:1,used:{}});
+  const again=await panelWith(restarted,desktop('/pairing/show'),fixed(NEW_CODE,NEW_EXP));
+  assert.equal(again.status,200);
+  assert.equal(again.body.code,NEW_CODE);
+  assert.equal((await panelWith(restarted,desktop('/pairing/state'),fixed(NEW_CODE))).body.used,false);
+  restarted.consumePairing('Orchester',NEW_CODE,NEW_EXP);
+  const third=await freshPairing();
+  assert.equal((await panelWith(third,desktop('/pairing/show'),fixed(NEW_CODE,NEW_EXP))).status,410);
+
+  resetState();
+  const same=await freshPairing();
+  same.consumePairing('Orchester',codes.Orchester,EXP);
+  const other=await freshPairing();
+  const rotated=await panelWith(other,desktop('/pairing/renew'),fixed(codes.Orchester));
+  assert.equal(rotated.status,200);
+  assert.equal(rotated.body.code,codes.Orchester);
+  assert.equal((await panelWith(other,desktop('/pairing/show'),fixed(codes.Orchester))).status,200);
+});
+
+test('old pair replies without invitation expiry keep the in-memory-only behavior',async()=>{
+  resetState();
+  const first=await freshPairing();
+  first.consumePairing('Orchester',codes.Orchester,undefined);
+  assert.equal((await panelWith(first,desktop('/pairing/state'),fixed(codes.Orchester))).body.used,true);
+  assert.equal((await panelWith(first,desktop('/pairing/show'),fixed(codes.Orchester))).status,410);
+  assert.equal(existsSync(stateFile),false);
+  const restarted=await freshPairing();
+  assert.equal((await panelWith(restarted,desktop('/pairing/show'),fixed(codes.Orchester))).status,200);
+  assert.equal((await panelWith(restarted,desktop('/pairing/state'),fixed(codes.Orchester))).body.used,false);
+});
+
+test('unreadable state counts as unused and is left untouched',async()=>{
+  resetState();
+  mkdirSync(laneStateDir,{recursive:true,mode:0o700});
+  writeFileSync(stateFile,'not-json');
+  const restarted=await freshPairing();
+  assert.equal((await panelWith(restarted,desktop('/pairing/state'),fixed(codes.Orchester))).body.used,false);
+  assert.equal((await panelWith(restarted,desktop('/pairing/show'),fixed(codes.Orchester))).status,200);
+  assert.equal(readFileSync(stateFile,'utf8'),'not-json');
+});
+
+test('state write failures never crash or remove existing state',async()=>{
+  resetState();
+  mkdirSync(stateFile,{recursive:true});
+  writeFileSync(join(stateFile,'keep'),'x');
+  const module=await freshPairing();
+  assert.doesNotThrow(()=>module.consumePairing('Orchester',codes.Orchester,EXP));
+  assert.equal((await panelWith(module,desktop('/pairing/state'),fixed(codes.Orchester))).body.used,true);
+  assert.equal(existsSync(join(stateFile,'keep')),true);
+});
+
+test('gateway records only 2xx pair replies carrying the invitation expiry',async()=>{
+  const http=await import('node:http');
+  const {routes,forward}=await import('./gateway.mjs');
+  resetState();
+  let reply={status:200,body:{token:'t',device_id:'d',invitationExpiresAt:EXP}};
+  let seen;
+  const backend=http.createServer((req,res)=>{
+    let body='';req.on('data',part=>body+=part);
+    req.on('end',()=>{
+      if(req.method==='GET' && req.url==='/remote/v1/info'){res.writeHead(403);res.end();return}
+      if(req.method==='POST' && req.url==='/remote/v1/pair'){
+        seen=JSON.parse(body);
+        res.writeHead(reply.status,{'content-type':'application/json'});
+        res.end(JSON.stringify(reply.body));
+        return;
+      }
+      res.writeHead(404);res.end();
+    });
+  });
+  await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve));
+  const previous=routes.Orchester.target;
+  routes.Orchester.target=backend.address().port;
+  const loop=[{address:'127.0.0.1',mask:'255.255.255.0'}];
+  const gateway=http.createServer((req,res)=>forward(req,res,'Orchester',loop));
+  await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));
+  const port=gateway.address().port;
+  const call=(path,method,payload,headers={})=>new Promise((resolve,reject)=>{
+    const body=payload===undefined?undefined:Buffer.from(payload);
+    const request=http.request({hostname:'127.0.0.1',port,path,method,
+      headers:{host:'127.0.0.1:7337',...(body?{'content-length':body.length,'content-type':'application/json'}:{}),...headers}},res=>{
+      let text='';res.setEncoding('utf8');
+      res.on('data',part=>text+=part).on('end',()=>resolve({status:res.statusCode,body:text?JSON.parse(text):null}));
+    });
+    request.on('error',reject);request.end(body);
+  });
+  const pause=()=>new Promise(resolve=>setTimeout(resolve,30));
+  try{
+    let state;
+    for(let i=0;i<100;i++){
+      state=await call('/pairing/state','POST',undefined,{'x-orchester-desktop':'pairing-v1','content-length':0});
+      if(state.body?.online)break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal(state.body?.online,true);
+    const payload=JSON.stringify({code:codes.Orchester,device_name:'Phone'});
+    const paired=await call('/remote/v1/pair','POST',payload);
+    assert.equal(paired.status,200);
+    assert.equal(seen.code,codes.Orchester);
+    await pause();
+    assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),{version:1,used:{[digestOf('Orchester',codes.Orchester,EXP)]:'Orchester'}});
+    const restarted=await freshPairing();
+    const blocked=await panelWith(restarted,desktop('/pairing/show'),fixed(codes.Orchester));
+    assert.equal(blocked.status,410);
+    assert.deepEqual(blocked.body,{error:'used'});
+
+    resetState();
+    reply={status:200,body:{token:'t',device_id:'d',expires_at:EXP/1000}};
+    const rotated=await call('/remote/v1/pair','POST',JSON.stringify({code:NEW_CODE,device_name:'Phone'}));
+    assert.equal(rotated.status,200);
+    await pause();
+    assert.deepEqual(JSON.parse(readFileSync(stateFile,'utf8')),{version:1,used:{[digestOf('Orchester',NEW_CODE,EXP)]:'Orchester'}});
+    const afterRotate=await freshPairing();
+    assert.equal((await panelWith(afterRotate,desktop('/pairing/show'),fixed(NEW_CODE,EXP))).status,410);
+
+    resetState();
+    reply={status:401,body:{error:'invalid'}};
+    assert.equal((await call('/remote/v1/pair','POST',payload)).status,401);
+    await pause();
+    assert.equal(existsSync(stateFile),false);
+
+    reply={status:200,body:{token:'t',device_id:'d'}};
+    assert.equal((await call('/remote/v1/pair','POST',payload)).status,200);
+    await pause();
+    assert.equal(existsSync(stateFile),false);
+    const compat=await freshPairing();
+    assert.equal((await panelWith(compat,desktop('/pairing/show'),fixed(codes.Orchester))).status,200);
+  }finally{
+    routes.Orchester.target=previous;
+    gateway.closeAllConnections();backend.closeAllConnections();
+    await new Promise(resolve=>gateway.close(resolve));
+    await new Promise(resolve=>backend.close(resolve));
   }
 });
