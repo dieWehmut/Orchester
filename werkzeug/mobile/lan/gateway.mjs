@@ -249,11 +249,14 @@ export function forward(req,session,app,links,head) {
   req.on('error',()=>pipe.destroy());
   const detach=()=>{
     if(connected)return;
-    if(replyStream){
+    if(pairing && replyStream){
       // A phone may disconnect right after receiving headers. Keep draining
-      // the backend reply so a completed handshake is still observed.
+      // the backend pairing reply so a completed handshake is still observed.
       replyStream.unpipe(session);replyStream.resume();
-    }else pipe.destroy();
+    }else{
+      if(replyStream)replyStream.destroy();
+      pipe.destroy();
+    }
   };
   session.on('error',()=>{if(connected)pipe.destroy();else detach();}).on('close',detach);
   if(ws)pipe.on('upgrade',(response,peer,rest)=>{

@@ -28,11 +28,11 @@ use crate::{
     health::no_store_headers,
     run_bridge::{drain_run_events, RegistryRunSink},
     run_contract::{
-        ResyncReason, RunReplayRequestDto, RunReplayResponseDto, RunSnapshotDto, RunStreamFrameDto,
-        RunSummaryDto, StartRunRequest, StartRunResponse, RUN_IDEMPOTENCY_KEY_MAX_BYTES,
-        RUN_REPLAY_DEFAULT_LIMIT,
+        ResyncReason, RunReplayRequestDto, RunReplayResponseDto, RunSnapshotDto, RunStateDto,
+        RunStreamFrameDto, RunSummaryDto, StartRunRequest, StartRunResponse,
+        RUN_IDEMPOTENCY_KEY_MAX_BYTES, RUN_REPLAY_DEFAULT_LIMIT,
     },
-    run_registry::{RunCreation, RunHandle, RunLease, RunRegistryError},
+    run_registry::{RunCreation, RunHandle, RunLease, RunOutcome, RunRegistryError},
     ServerContext,
 };
 
@@ -102,16 +102,19 @@ pub(crate) async fn start_run_handler(
             },
         )
         .map_err(|error| run_error_response(error, request_id))?;
-    let (run_id, run, reused) = match creation {
-        RunCreation::Created(run) => (run.id().clone(), Some(run), false),
-        RunCreation::Reused(run) => (run.id().clone(), Some(run), true),
+    let (run_id, run, reused, outcome) = match creation {
+        RunCreation::Created(run) => (run.id().clone(), Some(run), false, None),
+        RunCreation::Reused(run) => (run.id().clone(), Some(run), true, None),
         RunCreation::ReusedOutcome { run_id, outcome } => {
-            let _ = outcome;
-            (run_id, None, true)
+            let state = match outcome {
+                RunOutcome::Finished(state) => Some(state),
+                RunOutcome::InFlight => None,
+            };
+            (run_id, None, true, state)
         }
     };
 
-    let events_url = run_events_url(&headers, &run_id);
+    let events_url = run.as_ref().map(|_| run_events_url(&headers, &run_id));
 
     if reused {
         let conversation_id = history
@@ -123,6 +126,7 @@ pub(crate) async fn start_run_handler(
                 run_id,
                 events_url,
                 conversation_id,
+                state: outcome,
             }),
         ));
     }
@@ -146,6 +150,7 @@ pub(crate) async fn start_run_handler(
             run_id,
             events_url,
             conversation_id,
+            state: None,
         }),
     ))
 }
@@ -317,11 +322,18 @@ pub(crate) async fn snapshot_run_handler(
     Path(run_id): Path<String>,
 ) -> Result<(HeaderMap, Json<RunSnapshotDto>), ApiErrorResponse> {
     let request_id = request_id_from_headers(&headers);
-    let run = registered_run(&context, run_id, request_id)?;
-    let snapshot = run
-        .snapshot()
-        .await
-        .map_err(|error| run_error_response(error, request_id))?;
+    let run_id = RunId::from(run_id);
+    let snapshot = match context.runs().lease(&run_id) {
+        Ok(run) => run
+            .snapshot()
+            .await
+            .map_err(|error| run_error_response(error, request_id))?,
+        Err(RunRegistryError::NotFound) => match tombstone_state(&context, &run_id, request_id)? {
+            Some(state) => tombstone_snapshot(&context, run_id, state),
+            None => return Err(run_error_response(RunRegistryError::NotFound, request_id)),
+        },
+        Err(error) => return Err(run_error_response(error, request_id)),
+    };
     Ok((no_store_headers(), Json(snapshot)))
 }
 
@@ -337,12 +349,86 @@ pub(crate) async fn replay_run_handler(
     let limit = request
         .bounded_limit()
         .map_err(|_| api_error_response(ApiErrorCode::ValidationFailed, request_id))?;
-    let run = registered_run(&context, run_id, request_id)?;
-    let replay = run
-        .replay(request.after_sequence, Some(limit))
-        .await
-        .map_err(|error| run_error_response(error, request_id))?;
+    let run_id = RunId::from(run_id);
+    let replay = match context.runs().lease(&run_id) {
+        Ok(run) => run
+            .replay(request.after_sequence, Some(limit))
+            .await
+            .map_err(|error| run_error_response(error, request_id))?,
+        Err(RunRegistryError::NotFound) => match tombstone_state(&context, &run_id, request_id)? {
+            Some(state) => {
+                tombstone_replay(&context, run_id, state, request.after_sequence, limit)
+            }
+            None => return Err(run_error_response(RunRegistryError::NotFound, request_id)),
+        },
+        Err(error) => return Err(run_error_response(error, request_id)),
+    };
     Ok((no_store_headers(), Json(replay)))
+}
+
+fn tombstone_state(
+    context: &ServerContext,
+    run_id: &RunId,
+    request_id: Option<&str>,
+) -> Result<Option<RunStateDto>, ApiErrorResponse> {
+    context
+        .runs()
+        .tombstone_state(run_id)
+        .map_err(|error| run_error_response(error, request_id))
+}
+
+fn tombstone_events(context: &ServerContext, run_id: &RunId) -> Vec<UiEventEnvelope> {
+    context
+        .session_history()
+        .and_then(|history| history.conversation_run_events(run_id).ok())
+        .unwrap_or_default()
+}
+
+fn tombstone_snapshot(
+    context: &ServerContext,
+    run_id: RunId,
+    state: RunStateDto,
+) -> RunSnapshotDto {
+    let events = tombstone_events(context, &run_id);
+    let oldest_sequence = events.first().map(|event| event.sequence).unwrap_or(0);
+    let latest_sequence = events.last().map(|event| event.sequence).unwrap_or(0);
+    let updated_at = events
+        .last()
+        .map(|event| event.occurred_at.clone())
+        .unwrap_or_default();
+    RunSnapshotDto {
+        run_id,
+        state,
+        events,
+        pending_approvals: Vec::new(),
+        oldest_sequence,
+        latest_sequence,
+        next_sequence: latest_sequence.saturating_add(1),
+        updated_at,
+    }
+}
+
+fn tombstone_replay(
+    context: &ServerContext,
+    run_id: RunId,
+    state: RunStateDto,
+    after_sequence: u64,
+    limit: u32,
+) -> RunReplayResponseDto {
+    let mut events = tombstone_events(context, &run_id)
+        .into_iter()
+        .filter(|event| event.sequence > after_sequence)
+        .collect::<Vec<_>>();
+    let has_more = events.len() > limit as usize;
+    events.truncate(limit as usize);
+    RunReplayResponseDto {
+        run_id,
+        first_sequence: events.first().map(|event| event.sequence),
+        last_sequence: events.last().map(|event| event.sequence),
+        events,
+        has_more,
+        state: Some(state),
+    }
 }
 
 pub(crate) async fn cancel_run_handler(
@@ -1605,6 +1691,7 @@ mod tests {
         })
         .await
         .expect("first run terminates");
+        let terminal_state = run.snapshot().await.expect("terminal snapshot").state;
         for _ in 0..70 {
             let other = context.runs().create().expect("terminal run");
             other
@@ -1625,11 +1712,62 @@ mod tests {
                 .expect("tombstoned retry returns the prior outcome");
         assert_eq!(retried.run_id, first.run_id);
         assert_eq!(retried.conversation_id, first.conversation_id);
-        assert_eq!(retried.events_url, first.events_url);
+        assert_eq!(retried.state, Some(terminal_state));
+        assert!(
+            retried.events_url.is_none(),
+            "a tombstoned retry must not advertise a dead event socket"
+        );
         assert_eq!(
             context.runs().all().unwrap().len(),
             runs_before,
             "retrying an evicted keyed run must not create another run"
+        );
+        let snapshot = app_router(context.clone())
+            .oneshot(
+                Request::get(format!("/api/v1/runs/{}", first.run_id.0))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.status(), StatusCode::OK);
+        let snapshot = json_body(snapshot).await;
+        assert_eq!(snapshot["run_id"], first.run_id.0);
+        assert_eq!(
+            snapshot["state"],
+            serde_json::to_value(terminal_state).unwrap()
+        );
+        assert_eq!(
+            snapshot["events"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["kind"]["type"],
+            "run_stopped"
+        );
+        let replay = app_router(context.clone())
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{}/replay", first.run_id.0))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"after_sequence":0}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay = json_body(replay).await;
+        assert_eq!(replay["run_id"], first.run_id.0);
+        assert_eq!(
+            replay["state"],
+            serde_json::to_value(terminal_state).unwrap()
+        );
+        assert_eq!(
+            replay["events"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["kind"]["type"],
+            "run_stopped"
         );
         let conflict = start_run_handler(
             State(context.clone()),

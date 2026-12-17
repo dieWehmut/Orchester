@@ -363,6 +363,30 @@ impl RunRegistry {
         })
     }
 
+    /// Return the terminal state remembered by an idempotency tombstone after
+    /// its run body was evicted. Unexpired keys are pruned first so an expired
+    /// tombstone is indistinguishable from an unknown run.
+    pub(crate) fn tombstone_state(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<RunStateDto>, RunRegistryError> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| RunRegistryError::LockPoisoned)?;
+        self.inner.prune(&mut state, Instant::now(), None);
+        Ok(state.idempotency.values().find_map(|entry| {
+            if &entry.run_id != run_id {
+                return None;
+            }
+            match entry.outcome {
+                RunOutcome::Finished(state) => Some(state),
+                RunOutcome::InFlight => None,
+            }
+        }))
+    }
+
     pub(crate) fn all(&self) -> Result<Vec<RunHandle>, RunRegistryError> {
         let mut state = self
             .inner
@@ -733,6 +757,7 @@ impl RunHandle {
             last_sequence: events.last().map(|event| event.sequence),
             events,
             has_more,
+            state: Some(state.state),
         })
     }
 
@@ -1294,6 +1319,10 @@ mod tests {
         // its compact tombstone keeps the prior outcome for the full TTL.
         assert!(matches!(registry.get(old.id()), Err(RunRegistryError::NotFound)));
         assert!(matches!(old.replay(0, None).await, Err(RunRegistryError::NotFound)));
+        assert_eq!(
+            registry.tombstone_state(old.id()).unwrap(),
+            Some(RunStateDto::Succeeded)
+        );
         let runs_before = registry.all().unwrap().len();
         let RunCreation::ReusedOutcome { run_id, outcome } = registry
             .create_or_reuse(Some("old-key"), [1; 32], initial.clone())

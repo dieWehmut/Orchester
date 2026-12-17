@@ -90,8 +90,15 @@ impl StartRunRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StartRunResponse {
     pub run_id: RunId,
-    pub events_url: String,
+    /// Omitted when the original run body was evicted and there is no live
+    /// event socket to connect to; clients read the terminal outcome instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events_url: Option<String>,
     pub conversation_id: String,
+    /// Stored terminal state returned when an idempotency tombstone answers a
+    /// retry after its run body was evicted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<RunStateDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +151,8 @@ pub struct RunReplayResponseDto {
     pub first_sequence: Option<u64>,
     pub last_sequence: Option<u64>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<RunStateDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

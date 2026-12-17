@@ -219,9 +219,15 @@ export function createRunStore(api?: RunsApi, options: RunStoreOptions = {}): Ru
       if (snapshot.run_id !== expectedRunId) throw new RangeError('snapshot belongs to another run')
       applySnapshot(snapshot)
       if (isTerminal(lifecycle.value) || !runSocketFactory) return
+      const eventsUrl = response.events_url
+      if (!eventsUrl) {
+        connectionStatus.value = 'error'
+        setError(new Error('Run event URL is unavailable'))
+        return
+      }
 
       const socket = runSocketFactory({
-        ticketProvider: () => response.events_url,
+        ticketProvider: () => eventsUrl,
         afterSequence: () => events.value.at(-1)?.sequence ?? 0,
         onEvent: (event) => {
           if (streamEpoch !== epoch || runId.value !== expectedRunId) return

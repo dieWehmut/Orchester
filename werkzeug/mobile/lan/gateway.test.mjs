@@ -123,3 +123,81 @@ test('forward serves GET and HEAD / locally while other routes stay restricted',
     await new Promise(resolve=>server.close(resolve));
   }
 });
+test('client aborts destroy non-pairing upstream requests but still drain pairing replies',async()=>{
+  const loop=[{address:'127.0.0.1',mask:'255.255.255.0'}];
+  let backendClosed=null;
+  const pairFinished=[];
+  const backend=createServer((req,res)=>{
+    if(req.method==='GET' && req.url==='/remote/v1/info'){res.writeHead(403);res.end();return}
+    if(req.method==='GET' && req.url==='/remote/v1/agents'){
+      res.writeHead(200,{'content-type':'application/octet-stream'});
+      res.write('partial');
+      const timer=setInterval(()=>res.write('more'),10);
+      res.on('close',()=>{clearInterval(timer);backendClosed?.(res.writableEnded?'finished':'aborted')});
+      return;
+    }
+    if(req.method==='POST' && req.url==='/remote/v1/pair'){
+      let body='';req.on('data',part=>body+=part);
+      req.on('end',()=>{
+        res.writeHead(200,{'content-type':'application/json'});
+        res.write('{"token":"t"');
+        pairFinished.push(new Promise(resolve=>res.on('finish',resolve)));
+        setTimeout(()=>res.end('}'),60);
+      });
+      return;
+    }
+    res.writeHead(404);res.end();
+  });
+  await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve));
+  const previous=routes.Orchester.target;
+  routes.Orchester.target=backend.address().port;
+  const gateway=createServer((req,res)=>forward(req,res,'Orchester',loop));
+  await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));
+  const port=gateway.address().port;
+  const call=(path,method='GET',payload,headers={})=>new Promise((resolve,reject)=>{
+    const body=payload===undefined?undefined:Buffer.from(payload);
+    const request=httpRequest({hostname:'127.0.0.1',port,path,method,
+      headers:{host:'127.0.0.1:'+routes.Orchester.port,...(body?{'content-length':body.length,'content-type':'application/json'}:{}),...headers}},res=>{
+      let text='';res.setEncoding('utf8');
+      res.on('data',part=>text+=part).on('end',()=>resolve({status:res.statusCode,body:text?JSON.parse(text):null}));
+    });
+    request.on('error',reject);request.end(body);
+  });
+  const withTimeout=(promise,message)=>Promise.race([
+    promise,
+    new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error(message)),1000);timer.unref?.()}),
+  ]);
+  const abortAfterFirstChunk=(path,method,payload,headers={})=>new Promise((resolve,reject)=>{
+    const body=payload===undefined?undefined:Buffer.from(payload);
+    const request=httpRequest({hostname:'127.0.0.1',port,path,method,
+      headers:{host:'127.0.0.1:'+routes.Orchester.port,...(body?{'content-length':body.length,'content-type':'application/json'}:{}),...headers}},res=>{
+      res.once('data',()=>{res.destroy();resolve()});
+    });
+    request.on('error',()=>{});request.end(body);
+  });
+  try{
+    let state;
+    for(let i=0;i<100;i++){
+      state=await call('/pairing/state','POST',undefined,{'x-orchester-desktop':'pairing-v1','content-length':0});
+      if(state.body?.online)break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal(state.body?.online,true);
+    const closed=new Promise(resolve=>{backendClosed=resolve});
+    await abortAfterFirstChunk('/remote/v1/agents','GET');
+    assert.equal(await withTimeout(closed,'aborted non-pairing upstream kept running'),'aborted',
+      'aborted non-pairing responses must destroy the upstream request');
+    await abortAfterFirstChunk('/remote/v1/pair','POST',JSON.stringify({code:'0123456789ab',device_name:'Phone'}),{'content-type':'application/json'});
+    await withTimeout(Promise.all(pairFinished),'aborted pairing reply was not drained');
+    assert.equal(pairFinished.length,1);
+  }finally{
+    routes.Orchester.target=previous;
+    try{
+      await call('/pairing/state','POST',undefined,{'x-orchester-desktop':'pairing-v1','content-length':0});
+      await new Promise(resolve=>setTimeout(resolve,80));
+    }catch{}
+    gateway.closeAllConnections();backend.closeAllConnections();
+    await new Promise(resolve=>gateway.close(resolve));
+    await new Promise(resolve=>backend.close(resolve));
+  }
+});

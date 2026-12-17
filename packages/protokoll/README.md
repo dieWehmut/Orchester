@@ -83,7 +83,10 @@ this is not durable deduplication across server restarts. A changed model
 selection does not alter a retried submission: its accepted run remains the
 same. New intentional submissions use new keys. Clients consume the returned
 `events_url` and snapshot, including an already completed result, rather than
-starting another run to recover a missing response.
+starting another run to recover a missing response. When the original run body
+has been evicted, the retry response carries the stored terminal `state` instead
+of a dead `events_url`, and snapshot/replay are answered from the tombstone and
+durable history.
 
 ## Fixtures
 

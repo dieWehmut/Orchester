@@ -188,7 +188,8 @@ pub(crate) async fn session_detail_handler(
                 response.active_run = Some(crate::run_contract::StartRunResponse {
                     run_id: run_id.clone(),
                     conversation_id: conversation_id.clone(),
-                    events_url: crate::run::run_events_url(&headers, run_id),
+                    events_url: Some(crate::run::run_events_url(&headers, run_id)),
+                    state: None,
                 });
             } else {
                 // Completion can race the first read. Its durable final text

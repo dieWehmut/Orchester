@@ -222,8 +222,13 @@ export interface StartRunResponse {
   /**
    * Where to open the WebSocket for this run. The server decides, so the client
    * never has to reconstruct a URL from a port it guessed.
+   *
+   * Omitted when the original run body was evicted; read `state` and the
+   * snapshot instead of opening a dead socket.
    */
-  events_url: string
+  events_url?: string
+  /** Stored terminal state returned by an idempotency tombstone retry. */
+  state?: RunStateDto
 }
 
 export interface ApprovalDecision {
@@ -310,6 +315,8 @@ export interface RunReplayResponseDto {
   first_sequence: number | null
   last_sequence: number | null
   has_more: boolean
+  /** Current or tombstoned terminal state when known. */
+  state?: RunStateDto
 }
 
 export type ResyncReason = 'retention_exceeded' | 'sequence_gap' | 'schema_mismatch'
