@@ -1,5 +1,5 @@
 // Per-user companion for the Windows ChatGPT client. No window injection,
-// key hooks, transcript access, account credentials or inference proxy.
+// key hooks, account credentials or inference proxy.
 using System;
 
 using System.Text;
@@ -314,8 +314,16 @@ internal sealed partial class Dock {
         view.Active(!automatic);
         menu.Present(view.Frame,rect,activate);
     }
+    ThreadChat chat;
     private async void Choose(ModelRow row){
         if(working || !expanded || (row==null?choice==null:!row.Available || !models.Contains(row)))return;
+        if(row!=null && (Keyboard.Modifiers & ModifierKeys.Shift)==0){
+            var list=models;
+            Collapse(false);
+            if(chat==null)chat=new ThreadChat();
+            chat.Open(list,row);
+            return;
+        }
         revision++;working=true;visible=0;Place(false);
         try{
             var saved=await Task.Run(()=>picker.Save(row));

@@ -68,11 +68,18 @@ internal static class Preview {
         }
         var rows=Enumerable.Range(0,18).Select(i=>new ModelRow{Label="Model "+i,Alias="test"+i,
             ModelId="orchester-test"+i+"-aaaaaaaaaaaaaaaa",Available=i!=0}).ToList();
+        #if DOCK_TESTS
+        var panel=new ThreadChat();
+        panel.Open(rows,rows[1]);panel.Open(rows,rows[2]);
+        Require(panel.IsVisible,"direct window");
+        panel.Hide();
+        lines.Add("Direct window model switching passed");
+        #endif
         var view=new SelectionView(false);
         bool clicked=false;
         var trigger=view.Trigger(delegate{clicked=true;});
         trigger.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Require(clicked && trigger.Height==40 && view.TriggerLabel=="协作模型","trigger");
+        Require(clicked && trigger.Height==40 && view.TriggerLabel=="模型续聊","trigger");
         view.Build(rows,null,delegate{},false,10,null);
         Require(view.Height==447,"scroll boundary");
         view.Build(rows.Take(2).ToList(),null,delegate{},false,10,null);
@@ -148,7 +155,7 @@ internal static class Preview {
         view.ShowChoice(null);
         view.Build(items,null,save,true,10,null);
         view.Navigate(Key.Down,false);view.Navigate(Key.Enter,false);
-        Require(view.TriggerLabel=="协作模型" && view.Reset==null && File.ReadAllLines(log).Length==3,"busy or reset");
+        Require(view.TriggerLabel=="模型续聊" && view.Reset==null && File.ReadAllLines(log).Length==3,"busy or reset");
         File.WriteAllText(Path.Combine(fixture,"deny"),"");
         bool blocked=false;
         try{picker.Save(items[1]);}catch(InvalidDataException){blocked=true;}

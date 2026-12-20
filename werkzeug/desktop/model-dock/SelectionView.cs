@@ -11,7 +11,7 @@ using System.Windows.Media;
 // monitor DPI and app zoom once, including all text, symbols and hit targets.
 internal sealed class SelectionView {
     public const int Shadow=22, Width=358, Inset=7, Heading=40, Row=40, TriggerMin=104, TriggerMax=184;
-    public const string Title="协作模型";
+    public const string Title="模型续聊";
     private readonly SolidColorBrush ink,muted,paper,edge,hover;
     private static readonly SolidColorBrush Hit=ColorBrush(1,0,0,0);
     private static readonly FontFamily Face=new FontFamily("Segoe UI, Microsoft YaHei UI");
@@ -87,11 +87,11 @@ internal sealed class SelectionView {
         triggerText.Text=choice==null?Title:choice.alias;
         triggerText.Measure(new Size(Double.PositiveInfinity,Row));
         trigger.Width=Math.Max(TriggerMin,Math.Min(TriggerMax,Math.Ceiling(triggerText.DesiredSize.Width)+27));
-        string tooltip=choice==null?"为当前对话选择协作模型":
+        string tooltip=choice==null?"选择续聊模型":
             Title+" · "+choice.alias+(choice.source=="standalone"?"（独立配置）":"");
-        trigger.ToolTip=tooltip+"\n明确委派时才发送指定内容";
+        trigger.ToolTip=tooltip+"\n点击模型直接续聊，Shift + 点击设为协作模型";
         AutomationProperties.SetName(trigger,tooltip);
-        AutomationProperties.SetHelpText(trigger,"保留主模型，在当前对话使用协作者");
+        AutomationProperties.SetHelpText(trigger,"直发或设置协作模型");
     }
     public void Active(bool active){
         if(trigger!=null)trigger.Background=active||trigger.IsMouseOver?hover:Hit;
@@ -119,9 +119,9 @@ internal sealed class SelectionView {
         var content=new DockPanel{Margin=new Thickness(Shadow+Inset,Shadow,Shadow+Inset,Shadow+Inset)};
         var header=new DockPanel{Height=Heading};
         if(choice!=null){
-            Reset=Item("清除选择",!busy,()=>select(null),"清除本机偏好，已提交的任务继续运行");
+            Reset=Item("清除协作",!busy,()=>select(null),"清除本机偏好，已提交的任务继续运行");
             Reset.Width=86;Reset.Height=32;Reset.Tag="reset";
-            Reset.Content=Label("清除选择",busy?muted:ink,15,12);
+            Reset.Content=Label("清除协作",busy?muted:ink,15,12);
             DockPanel.SetDock(Reset,System.Windows.Controls.Dock.Right);header.Children.Add(Reset);
         }
         heading=Label(busy?"正在保存…":String.IsNullOrEmpty(status)?Title:status,muted,16.5,12);
@@ -136,7 +136,7 @@ internal sealed class SelectionView {
         foreach(var model in models) {
             ModelRow m=model;
             bool current=choice!=null && choice.Matches(m);
-            string hint=(m.Available?"用于当前对话的只读委派":"缺少凭据，暂不可用")+"\n"+m.Detail;
+            string hint=(m.Available?"点击直接续聊，Shift + 点击设为协作模型":"缺少凭据，暂不可用")+"\n"+m.Detail;
             var item=Item(m.Label,m.Available&&!busy,()=>select(m),hint);
             item.Tag=m.ModelId;
             if(current){
