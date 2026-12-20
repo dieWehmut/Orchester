@@ -351,6 +351,10 @@ internal sealed partial class Dock {
         Environment.Exit(0);
     }
     [STAThread] static void Main(string[] args){
+        // The native provider adapter already extends the real model list.
+        // Do not mount a second picker or launch the legacy chat window.
+        if ((args.Length==0 || args[0]=="--parent-pid") &&
+            File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"NativeProvider","Orchester.Cli.exe"))) return;
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         if(args.Length==2 && args[0]=="--inspect"){

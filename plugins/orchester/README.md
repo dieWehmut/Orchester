@@ -2,6 +2,8 @@
 
 在当前 Codex 对话中委派只读子任务。选好默认协作者后，仍由你指定要交给它的任务和选段。Codex 主模型、当前对话和官方 GPT 菜单保持不变。
 
+在 Windows 上直接切换当前对话的回答模型，请另见 [ChatGPT 原生模型菜单接入](https://github.com/dieWehmut/Orchester/tree/main/werkzeug/desktop/native-provider)。该入口使用本机 Codex 对话和 Orchester 桌面网关，独立于下方的 MCP 协作者插件。
+
 ## 安装
 
 需要 Node.js，已在 Node 24 验证。在 ChatGPT 桌面端的插件管理页选择「添加插件市场」，来源填 `dieWehmut/Orchester`，Git 引用填 `main`。建议只取下面两条稀疏路径，每行一条。
